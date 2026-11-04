@@ -1,0 +1,256 @@
+/* ===== 顏色設定：要換配色只改這裡 ===== */
+:root {
+  --bg: #F4F6EE;          /* 背景：淺米綠 */
+  --ink: #1F3A2B;         /* 主要文字：深森林綠 */
+  --ink-soft: #4F6455;    /* 次要文字 */
+  --accent: #3F6B2A;      /* 強調色：葉綠 */
+  --card: #FBFCF7;        /* 卡片底色 */
+  --line: #C9D8B8;        /* 邊框 */
+  --danger: #A8321A;      /* 有毒 */
+  --danger-bg: #F9E4DC;
+  --safe: #2E6B2A;        /* 無毒 */
+  --safe-bg: #E1ECD5;
+  --warn: #8A5A00;        /* 不確定 */
+  --warn-bg: #FBEFD2;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: -apple-system, "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif;
+  line-height: 1.5;
+  /* 避開 iPhone 瀏海與底部橫條 */
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+
+main {
+  max-width: 480px;
+  margin: 0 auto;
+  padding: 0 16px 32px;
+}
+
+/* ===== 標題 ===== */
+.app-header {
+  max-width: 480px;
+  margin: 0 auto;
+  padding: 20px 16px 12px;
+}
+
+.app-header h1 {
+  margin: 0;
+  font-size: 1.5rem;
+}
+
+.subtitle {
+  margin: 4px 0 0;
+  color: var(--ink-soft);
+  font-size: 0.95rem;
+}
+
+/* ===== 相機畫面 ===== */
+.camera {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 3 / 4;
+  background: #13261B;
+  border-radius: 20px;
+  overflow: hidden;
+}
+
+.camera video,
+.camera canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* 中間的正方形對準框（模型是用正方形照片訓練的） */
+.guide {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 72%;
+  aspect-ratio: 1;
+  transform: translate(-50%, -50%);
+  border: 2px solid rgba(244, 246, 238, 0.85);
+  border-radius: 16px;
+  pointer-events: none;
+}
+
+.camera-status {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 12px;
+  margin: 0;
+  text-align: center;
+  color: #F4F6EE;
+  font-size: 0.9rem;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.6);
+}
+
+/* 相機錯誤說明 */
+.error-panel {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 12px;
+  padding: 24px;
+  background: #1F3A2B;
+  color: #F4F6EE;
+}
+
+.error-panel h2 {
+  margin: 0;
+  font-size: 1.2rem;
+}
+
+.error-panel p {
+  margin: 0;
+  color: #D6E3CC;
+  white-space: pre-line;
+}
+
+/* hidden 屬性一定要真的隱藏（避免被上面的 display 蓋掉） */
+[hidden] {
+  display: none !important;
+}
+
+/* ===== 按鈕 ===== */
+.controls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  min-height: 96px;
+  padding: 12px 0;
+}
+
+.shutter {
+  width: 72px;
+  height: 72px;
+  padding: 6px;
+  border: 4px solid var(--ink);
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+}
+
+.shutter-inner {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.shutter:active .shutter-inner {
+  transform: scale(0.92);
+}
+
+.shutter:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.button {
+  min-width: 120px;
+  padding: 12px 24px;
+  border: none;
+  border-radius: 999px;
+  background: var(--ink);
+  color: #F4F6EE;
+  font-size: 1rem;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.button-light {
+  align-self: flex-start;
+  background: #F4F6EE;
+  color: var(--ink);
+}
+
+/* ===== 結果卡片 ===== */
+.result {
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background: var(--card);
+}
+
+.result-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.badge {
+  padding: 4px 14px;
+  border-radius: 999px;
+  font-weight: 700;
+  font-size: 0.95rem;
+}
+
+.demo-tag {
+  padding: 2px 10px;
+  border: 1px dashed var(--ink-soft);
+  border-radius: 999px;
+  color: var(--ink-soft);
+  font-size: 0.8rem;
+}
+
+.result-name {
+  margin: 12px 0 4px;
+  font-size: 1.8rem;
+}
+
+.result-message {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 600;
+}
+
+.result-confidence {
+  margin: 8px 0 0;
+  color: var(--ink-soft);
+  font-size: 0.9rem;
+}
+
+.result-note {
+  margin: 12px 0 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  color: var(--ink-soft);
+  font-size: 0.85rem;
+}
+
+/* 三種結果的顏色：有毒／無毒／不確定 */
+.result.is-venomous { border-color: var(--danger); background: var(--danger-bg); }
+.result.is-venomous .badge { background: var(--danger); color: #FFF7F3; }
+.result.is-venomous .result-message { color: var(--danger); }
+
+.result.is-safe .badge { background: var(--safe-bg); color: var(--safe); }
+.result.is-safe .result-message { color: var(--safe); }
+
+.result.is-unsure { border-color: var(--warn); background: var(--warn-bg); }
+.result.is-unsure .badge { background: var(--warn); color: #FFFBF0; }
+.result.is-unsure .result-message { color: var(--warn); }
+
+/* ===== 安全提醒 ===== */
+.safety {
+  margin: 20px 0 0;
+  color: var(--ink-soft);
+  font-size: 0.85rem;
+  text-align: center;
+}

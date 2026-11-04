@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>台灣蛇類辨識</title>
+  <meta name="description" content="拍下蛇的照片，辨識是哪種蛇、有沒有毒。">
+  <meta name="theme-color" content="#1F3A2B">
+
+  <!-- 讓 iPhone「加入主畫面」後像 app 一樣全螢幕打開 -->
+  <link rel="manifest" href="manifest.json">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="蛇類辨識">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="icon" type="image/png" href="icons/icon-192.png">
+
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="app-header">
+    <h1>台灣蛇類辨識</h1>
+    <p class="subtitle">對準蛇拍照，看看牠是哪種蛇、有沒有毒</p>
+  </header>
+
+  <main>
+    <!-- 相機畫面 -->
+    <section class="camera" aria-label="相機畫面">
+      <video id="video" playsinline muted autoplay></video>
+      <canvas id="snapshot" hidden></canvas>
+      <div class="guide" aria-hidden="true"></div>
+      <p id="camera-status" class="camera-status">正在開啟相機…</p>
+
+      <!-- 相機打不開時顯示的說明 -->
+      <div id="error-panel" class="error-panel" hidden>
+        <h2 id="error-title">相機無法開啟</h2>
+        <p id="error-message"></p>
+        <button id="retry-button" class="button button-light" type="button">再試一次</button>
+      </div>
+    </section>
+
+    <!-- 操作按鈕 -->
+    <div class="controls">
+      <button id="capture-button" class="shutter" type="button" aria-label="拍照" disabled>
+        <span class="shutter-inner"></span>
+      </button>
+      <button id="retake-button" class="button" type="button" hidden>重拍</button>
+    </div>
+
+    <!-- 辨識結果 -->
+    <section id="result" class="result" aria-live="polite" hidden>
+      <div class="result-top">
+        <span id="result-badge" class="badge"></span>
+        <span id="result-demo" class="demo-tag" hidden>示範</span>
+      </div>
+      <h2 id="result-name" class="result-name"></h2>
+      <p id="result-message" class="result-message"></p>
+      <p id="result-confidence" class="result-confidence"></p>
+      <p id="result-note" class="result-note" hidden></p>
+    </section>
+
+    <p class="safety">無論結果為何，都請與蛇保持距離，不要觸碰或驅趕。</p>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>
