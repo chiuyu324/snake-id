@@ -1,6 +1,6 @@
 // =====================================================
 // 台灣蛇類辨識 — 主程式
-// v0.1：開啟相機、拍照、重拍，並顯示「示範」結果卡片。
+// v0.2：開啟相機、拍照，結果從畫面中間彈出（目前是「示範」資料）。
 // 之後接上模型時，只需要改 classify() 這個函式。
 // =====================================================
 
@@ -38,8 +38,9 @@ const errorTitle = document.getElementById("error-title");
 const errorMessage = document.getElementById("error-message");
 const retryButton = document.getElementById("retry-button");
 const captureButton = document.getElementById("capture-button");
-const retakeButton = document.getElementById("retake-button");
+const closeButton = document.getElementById("close-button");
 
+const resultOverlay = document.getElementById("result-overlay");
 const resultCard = document.getElementById("result");
 const resultBadge = document.getElementById("result-badge");
 const resultDemo = document.getElementById("result-demo");
@@ -138,8 +139,7 @@ async function capture() {
 
   snapshot.hidden = false;
   video.hidden = true;
-  captureButton.hidden = true;
-  retakeButton.hidden = false;
+  captureButton.disabled = true;
   setStatus("辨識中…");
 
   const result = await classify(snapshot);
@@ -147,13 +147,14 @@ async function capture() {
   setStatus("");
 }
 
-function retake() {
+// 按「關閉」：關掉結果對話框，回到相機
+function closeResult() {
+  resultOverlay.hidden = true;
   snapshot.hidden = true;
   video.hidden = false;
-  captureButton.hidden = false;
-  retakeButton.hidden = true;
-  resultCard.hidden = true;
-  setStatus("把蛇放在框框裡，再按下拍照");
+  captureButton.disabled = !stream;
+  setStatus(stream ? "把蛇放在框框裡，再按下拍照" : "");
+  captureButton.focus({ preventScroll: true });
 }
 
 // =====================================================
@@ -208,8 +209,14 @@ function showResult({ name, confidence, demo }) {
     ? "這是示範結果，用來預覽介面。辨識模型還沒接上，所以不管拍什麼都會顯示這張卡片。"
     : "";
 
-  resultCard.hidden = false;
-  resultCard.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  // 打開對話框
+  resultOverlay.hidden = false;
+  closeButton.focus({ preventScroll: true });
+
+  // 有毒時讓手機震動（只有安卓支援，iPhone 會自動略過）
+  if (resultCard.classList.contains("is-venomous") && navigator.vibrate) {
+    navigator.vibrate([200, 100, 200]);
+  }
 }
 
 // =====================================================
@@ -239,7 +246,7 @@ function hideError() {
 // =====================================================
 
 captureButton.addEventListener("click", capture);
-retakeButton.addEventListener("click", retake);
+closeButton.addEventListener("click", closeResult);
 retryButton.addEventListener("click", startCamera);
 
 // 切到別的 app 時關閉相機省電，回來時重新開啟

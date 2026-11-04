@@ -181,12 +181,56 @@ main {
   color: var(--ink);
 }
 
-/* ===== 結果卡片 ===== */
+/* ===== 結果對話框 ===== */
+/* 變暗的背景，蓋住整個畫面 */
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(10, 22, 15, 0.6);
+  animation: overlay-in 0.3s ease-out;
+}
+
 .result {
-  padding: 20px;
+  width: 100%;
+  max-width: 400px;
+  max-height: 85vh;
+  overflow-y: auto;
+  padding: 24px 20px 20px;
   border: 1px solid var(--line);
   border-radius: 20px;
   background: var(--card);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.3);
+  animation: dialog-in 0.3s ease-out;
+}
+
+/* 最下方正中間的「關閉」按鈕 */
+.result-close {
+  display: block;
+  margin: 20px auto 0;
+}
+
+/* 淡入＋稍微放大 */
+@keyframes overlay-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes dialog-in {
+  from { opacity: 0; transform: scale(0.92); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+/* 手機有開「減少動態效果」時，不播動畫 */
+@media (prefers-reduced-motion: reduce) {
+  .overlay,
+  .result {
+    animation: none;
+  }
 }
 
 .result-top {
@@ -236,9 +280,14 @@ main {
 }
 
 /* 三種結果的顏色：有毒／無毒／不確定 */
-.result.is-venomous { border-color: var(--danger); background: var(--danger-bg); }
-.result.is-venomous .badge { background: var(--danger); color: #FFF7F3; }
-.result.is-venomous .result-message { color: var(--danger); }
+/* 有毒：整個對話框變紅色 */
+.result.is-venomous { border-color: var(--danger); background: var(--danger); color: #FFF7F3; }
+.result.is-venomous .badge { background: #FFF7F3; color: var(--danger); }
+.result.is-venomous .demo-tag { border-color: #F6CFC0; color: #F6CFC0; }
+.result.is-venomous .result-message { color: #FFF7F3; }
+.result.is-venomous .result-confidence,
+.result.is-venomous .result-note { color: #F9DED3; border-color: rgba(255, 247, 243, 0.35); }
+.result.is-venomous .result-close { background: #FFF7F3; color: var(--danger); }
 
 .result.is-safe .badge { background: var(--safe-bg); color: var(--safe); }
 .result.is-safe .result-message { color: var(--safe); }

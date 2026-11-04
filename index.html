@@ -44,11 +44,14 @@
       <button id="capture-button" class="shutter" type="button" aria-label="拍照" disabled>
         <span class="shutter-inner"></span>
       </button>
-      <button id="retake-button" class="button" type="button" hidden>重拍</button>
     </div>
 
-    <!-- 辨識結果 -->
-    <section id="result" class="result" aria-live="polite" hidden>
+    <p class="safety">無論結果為何，都請與蛇保持距離，不要觸碰或驅趕。</p>
+  </main>
+
+  <!-- 辨識結果：拍照後從畫面中間彈出 -->
+  <div id="result-overlay" class="overlay" hidden>
+    <section id="result" class="result" role="dialog" aria-modal="true" aria-labelledby="result-name">
       <div class="result-top">
         <span id="result-badge" class="badge"></span>
         <span id="result-demo" class="demo-tag" hidden>示範</span>
@@ -57,10 +60,9 @@
       <p id="result-message" class="result-message"></p>
       <p id="result-confidence" class="result-confidence"></p>
       <p id="result-note" class="result-note" hidden></p>
+      <button id="close-button" class="button result-close" type="button">關閉</button>
     </section>
-
-    <p class="safety">無論結果為何，都請與蛇保持距離，不要觸碰或驅趕。</p>
-  </main>
+  </div>
 
   <script src="app.js"></script>
 </body>
