@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>蛇類模型訓練小工具</title>
+  <link rel="stylesheet" href="trainer.css">
+</head>
+<body>
+  <header>
+    <h1>蛇類模型訓練小工具</h1>
+    <p class="sub">在你自己的電腦上：下載照片 → 訓練 → 匯出網頁用的模型。教學在 <code>train/訓練教學.md</code>。</p>
+  </header>
+
+  <main>
+    <div id="unsupported" class="panel warn" hidden>
+      <strong>這個瀏覽器不能用。</strong>請用電腦版的 <b>Chrome</b> 或 <b>Edge</b>，並且用 VS Code 的 Live Server 打開這個網頁。
+    </div>
+
+    <!-- 步驟 0 -->
+    <section class="panel" id="step0">
+      <h2><span class="num">0</span> 選擇工作資料夾</h2>
+      <p>照片和訓練好的模型都會存在這個資料夾。請先在電腦上建一個<b>新的空資料夾</b>，例如 <code>D:\蛇類訓練</code>。
+        <br><b>不要</b>選 snake-id 專案資料夾或 OneDrive 裡的資料夾（照片很多，會一直同步、網頁也會一直重新整理）。</p>
+      <div class="row">
+        <button id="pick-folder">選擇資料夾</button>
+        <button id="reuse-folder" class="secondary" hidden>繼續使用上次的資料夾</button>
+        <span id="folder-status" class="muted">還沒選擇</span>
+      </div>
+      <p class="muted small">顯示卡：<span id="backend">檢查中…</span></p>
+    </section>
+
+    <!-- 步驟 1 -->
+    <section class="panel" id="step1">
+      <h2><span class="num">1</span> 下載照片</h2>
+      <p>從 <a href="https://www.inaturalist.org/" target="_blank" rel="noopener">iNaturalist</a> 下載已經被專家確認物種、而且授權允許使用的照片。會先下載台灣拍的，不夠再補其他地方的。
+        也可以自己把照片放進 <code>照片\類別名稱</code> 資料夾，訓練時一起用。</p>
+      <div class="row">
+        <label>每類要幾張：<input id="target" type="number" min="20" max="2000" step="10" value="200"></label>
+        <button id="select-all" class="secondary">全選</button>
+        <button id="select-none" class="secondary">全不選</button>
+      </div>
+      <table class="classes">
+        <thead><tr><th></th><th>類別</th><th>學名</th><th>已有照片</th></tr></thead>
+        <tbody id="class-rows"></tbody>
+      </table>
+      <div class="row">
+        <button id="download" disabled>開始下載</button>
+        <button id="stop-download" class="secondary" hidden>停止</button>
+        <span id="download-status" class="muted"></span>
+      </div>
+      <progress id="download-progress" value="0" max="1" hidden></progress>
+      <pre id="download-log" class="log" hidden></pre>
+    </section>
+
+    <!-- 步驟 2 -->
+    <section class="panel" id="step2">
+      <h2><span class="num">2</span> 訓練</h2>
+      <p>勾選上面表格裡要訓練的類別（建議第一次先勾 3～4 類試試看，每類至少 20 張）。</p>
+      <div class="grid">
+        <label>模型大小
+          <select id="base">
+            <option value="1.00">加強版（較準，約 9 MB）</option>
+            <option value="0.35">輕量版（同 Teachable Machine，約 2 MB）</option>
+          </select>
+        </label>
+        <label>每張照片的變化版本
+          <select id="aug">
+            <option value="0">0（最快）</option>
+            <option value="2">2</option>
+            <option value="4" selected>4（建議）</option>
+            <option value="8">8（照片很少時用）</option>
+          </select>
+        </label>
+        <label>訓練回合（epochs）
+          <input id="epochs" type="number" min="5" max="300" value="60">
+        </label>
+        <label>拿來考試的照片比例
+          <select id="val">
+            <option value="0.15">15%</option>
+            <option value="0.2" selected>20%（建議）</option>
+            <option value="0.3">30%</option>
+          </select>
+        </label>
+      </div>
+      <div class="row">
+        <button id="train" disabled>開始訓練</button>
+        <button id="stop-train" class="secondary" hidden>停止</button>
+        <span id="train-status" class="muted"></span>
+      </div>
+      <progress id="train-progress" value="0" max="1" hidden></progress>
+      <canvas id="chart" width="720" height="200" hidden></canvas>
+      <div id="report" hidden></div>
+    </section>
+
+    <!-- 步驟 3 -->
+    <section class="panel" id="step3">
+      <h2><span class="num">3</span> 試試看、匯出</h2>
+      <div class="row">
+        <label class="file-button">選一張照片試試看<input id="try-file" type="file" accept="image/*" disabled></label>
+        <span id="try-result" class="muted"></span>
+      </div>
+      <img id="try-preview" alt="" hidden>
+      <div class="row">
+        <button id="export" disabled>匯出模型</button>
+        <span id="export-status" class="muted"></span>
+      </div>
+      <p class="muted small">匯出後會在工作資料夾的 <code>模型輸出</code> 裡多一個資料夾，裡面有 <code>model.json</code>、<code>weights.bin</code>、<code>metadata.json</code>。把這三個檔案複製到 snake-id 專案的 <code>model</code> 資料夾就完成了。</p>
+    </section>
+  </main>
+
+  <canvas id="work-canvas" width="224" height="224" hidden></canvas>
+
+  <!-- TensorFlow.js：在瀏覽器裡跑 AI 的工具，會用到顯示卡 -->
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+  <script src="trainer.js"></script>
+</body>
+</html>
