@@ -67,6 +67,7 @@ const ui = {
   base: $("base"),
   mode: $("mode"),
   ftEpochs: $("ft-epochs"),
+  ftRange: $("ft-range"),
   aug: $("aug"),
   epochs: $("epochs"),
   val: $("val"),
@@ -441,8 +442,12 @@ async function downloadClass(c, target, onProgress) {
 // 步驟 2：訓練
 // =====================================================
 
-// 深度訓練時，從 MobileNet 的這一層開始一起微調（後面約 1/6 的層）
-const FINE_TUNE_FROM = "block_14_";
+// 深度訓練範圍：從 MobileNet 的哪一層開始一起微調（畫面上可以選）
+const FINE_TUNE_RANGES = {
+  "block_14_": "標準（最後約 1/5）",
+  "block_11_": "加大（最後約 1/3）",
+  "block_8_": "最大（最後約一半）",
+};
 // 網址加上 ?lr=0.0001 可以改學習率（進階）
 const FINE_TUNE_LR = parseFloat(new URLSearchParams(location.search).get("lr")) || 0.00003;
 // 標籤平滑：不讓模型把答案練到 100%，信心度比較誠實
@@ -738,7 +743,7 @@ async function train() {
     if (deep && !stopRequested) {
       // --- 階段 B：深度訓練，連 MobileNet 後面幾層一起微調 ---
       const result = await fineTune({
-        featureModel, head, trainItems, valItems, n, epochs: ftEpochs, classWeights,
+        featureModel, head, trainItems, valItems, n, epochs: ftEpochs, classWeights, fromLayer: ui.ftRange.value,
         startAcc: best.acc,
         onEpoch: (epoch, trainAcc, valAcc) => {
           history.push({ train: trainAcc, val: valAcc });
@@ -762,7 +767,7 @@ async function train() {
 
     const report = makeReport(labels, valItems.map((it) => it.label), probData, valItems, best, {
       trainCount: trainItems.length, valCount: valItems.length, skipped, alpha, augCount,
-      epochs: totalEpochs, deep, duplicates: duplicates.length, duplicateFiles: duplicates,
+      epochs: totalEpochs, deep, ftRange: deep ? FINE_TUNE_RANGES[ui.ftRange.value] : null, duplicates: duplicates.length, duplicateFiles: duplicates,
     });
 
     if (trained) { trained.head.dispose(); trained.featureModel.dispose(); }
@@ -813,9 +818,10 @@ function accuracyOf(probData, valItems) {
   return correct / Math.max(1, probData.length);
 }
 
-async function fineTune({ featureModel, head, trainItems, valItems, n, epochs, classWeights, startAcc, onEpoch, onStep }) {
+async function fineTune({ featureModel, head, trainItems, valItems, n, epochs, classWeights, fromLayer, startAcc, onEpoch, onStep }) {
   const mobilenet = featureModel.layers[0];
-  const start = mobilenet.layers.findIndex((l) => l.name.startsWith(FINE_TUNE_FROM));
+  const start = mobilenet.layers.findIndex((l) => l.name.startsWith(fromLayer));
+  if (start < 0) throw new Error("找不到 MobileNet 的 " + fromLayer + " 層");
   const vars = [
     ...mobilenet.layers.slice(start).flatMap((l) => l.trainableWeights),
     ...head.trainableWeights,
@@ -1187,7 +1193,7 @@ function reportText(r) {
   const lines = [
     "蛇類模型成績單",
     "匯出時間：" + new Date().toLocaleString("zh-TW"),
-    `訓練方式：${r.deep ? "深度訓練" : "快速訓練"}，模型大小：MobileNet ${r.alpha}，每張照片變化版本：${r.augCount}，訓練回合：${r.epochs}（使用第 ${r.bestEpoch} 回合）`,
+    `訓練方式：${r.deep ? `深度訓練，範圍${r.ftRange}` : "快速訓練"}，模型大小：MobileNet ${r.alpha}，每張照片變化版本：${r.augCount}，訓練回合：${r.epochs}（使用第 ${r.bestEpoch} 回合）`,
     `排除重複照片：${r.duplicates || 0} 張`,
     `練習照片：${r.trainCount} 張，考試照片：${r.valCount} 張`,
     `考試正確率：${pct(r.acc)}`,
