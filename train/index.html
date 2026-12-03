@@ -36,7 +36,7 @@
       <p>從 <a href="https://www.inaturalist.org/" target="_blank" rel="noopener">iNaturalist</a> 下載已經被專家確認物種、而且授權允許使用的照片。會先下載台灣拍的，不夠再補其他地方的。
         也可以自己把照片放進 <code>照片\類別名稱</code> 資料夾，訓練時一起用。</p>
       <div class="row">
-        <label>每類要幾張：<input id="target" type="number" min="20" max="2000" step="10" value="200"></label>
+        <label>每類要幾張：<input id="target" type="number" min="20" max="2000" step="10" value="500"></label>
         <button id="select-all" class="secondary">全選</button>
         <button id="select-none" class="secondary">全不選</button>
       </div>
@@ -56,8 +56,14 @@
     <!-- 步驟 2 -->
     <section class="panel" id="step2">
       <h2><span class="num">2</span> 訓練</h2>
-      <p>勾選上面表格裡要訓練的類別（建議第一次先勾 3～4 類試試看，每類至少 20 張）。</p>
+      <p>勾選上面表格裡要訓練的類別（建議第一次先勾 3～4 類試試看；正式訓練每類 300 張以上比較好）。</p>
       <div class="grid">
+        <label>訓練方式
+          <select id="mode">
+            <option value="deep" selected>深度訓練（比較準，比較久）</option>
+            <option value="fast">快速訓練（只訓練最後一段）</option>
+          </select>
+        </label>
         <label>模型大小
           <select id="base">
             <option value="1.00">加強版（較準，約 9 MB）</option>
@@ -72,8 +78,11 @@
             <option value="8">8（照片很少時用）</option>
           </select>
         </label>
-        <label>訓練回合（epochs）
-          <input id="epochs" type="number" min="5" max="300" value="60">
+        <label>最後一段的訓練回合
+          <input id="epochs" type="number" min="5" max="300" value="40">
+        </label>
+        <label>深度訓練回合
+          <input id="ft-epochs" type="number" min="1" max="100" value="12">
         </label>
         <label>拿來考試的照片比例
           <select id="val">
