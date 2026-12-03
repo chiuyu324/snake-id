@@ -65,6 +65,8 @@ const ui = {
   downloadProgress: $("download-progress"),
   downloadLog: $("download-log"),
   base: $("base"),
+  mode: $("mode"),
+  ftEpochs: $("ft-epochs"),
   aug: $("aug"),
   epochs: $("epochs"),
   val: $("val"),
@@ -87,7 +89,6 @@ let workDir = null;          // 使用者選的工作資料夾
 let busy = false;            // 正在下載或訓練
 let stopRequested = false;
 let trained = null;          // { featureModel, head, labels, baseAlpha, report }
-const featureModels = {};    // 已載入的 MobileNet，依大小快取
 
 // =====================================================
 // 啟動
@@ -373,6 +374,8 @@ async function downloadClass(c, target, onProgress) {
           per_page: "100",
           page: String(page),
           order_by: "votes",
+          // 排除被標記為「死亡」的個體（例如被車壓過，花紋常會變形）
+          without_term_value_id: "19",
         });
         if (place) params.set("place_id", place);
         const data = await fetchJson(INAT_API + "?" + params);
@@ -438,9 +441,18 @@ async function downloadClass(c, target, onProgress) {
 // 步驟 2：訓練
 // =====================================================
 
+// 深度訓練時，從 MobileNet 的這一層開始一起微調（後面約 1/6 的層）
+const FINE_TUNE_FROM = "block_14_";
+// 網址加上 ?lr=0.0001 可以改學習率（進階）
+const FINE_TUNE_LR = parseFloat(new URLSearchParams(location.search).get("lr")) || 0.00003;
+// 標籤平滑：不讓模型把答案練到 100%，信心度比較誠實
+const LABEL_SMOOTHING = 0.1;
+// 兩張照片的特徵相似到這個程度，就當作重複照片
+const DUPLICATE_SIMILARITY = 0.985;
+
 // 載入 MobileNet（只有第一次需要網路下載，之後瀏覽器會快取）
+// 每次訓練都重新載入，因為深度訓練會改到它
 async function loadFeatureModel(alpha) {
-  if (featureModels[alpha]) return featureModels[alpha];
   const url = "https://storage.googleapis.com/teachable-machine-models/" +
     `mobilenet_v2_weights_tf_dim_ordering_tf_kernels_${alpha}_${IMAGE_SIZE}_no_top/model.json`;
   const mobilenet = await tf.loadLayersModel(url);
@@ -448,12 +460,12 @@ async function loadFeatureModel(alpha) {
   const featureModel = tf.sequential();
   featureModel.add(mobilenet);
   featureModel.add(tf.layers.globalAveragePooling2d({}));
-  featureModels[alpha] = featureModel;
   return featureModel;
 }
 
-// 把照片畫成 224×224。augment = true 時隨機裁切、翻轉、旋轉、調亮度，
+// 把照片畫成 224×224。augment = true 時稍微裁切、翻轉、旋轉、調亮度，
 // 讓模型看到「同一條蛇的不同樣子」，比較不會死背照片。
+// 裁切保持溫和（至少留 85%），避免把蛇裁掉。
 function drawImage(bitmap, augment) {
   const canvas = document.createElement("canvas");
   canvas.width = IMAGE_SIZE;
@@ -464,23 +476,21 @@ function drawImage(bitmap, augment) {
 
   let cropSide = side, cx = w / 2, cy = h / 2;
   if (augment) {
-    cropSide = side * (0.65 + Math.random() * 0.35);
+    cropSide = side * (0.85 + Math.random() * 0.15);
     cx = cropSide / 2 + Math.random() * (w - cropSide);
     cy = cropSide / 2 + Math.random() * (h - cropSide);
-    const b = 0.75 + Math.random() * 0.5;
-    const ct = 0.8 + Math.random() * 0.4;
-    const s = 0.8 + Math.random() * 0.4;
+    const b = 0.8 + Math.random() * 0.4;
+    const ct = 0.85 + Math.random() * 0.3;
+    const s = 0.85 + Math.random() * 0.3;
     ctx.filter = `brightness(${b}) contrast(${ct}) saturate(${s})`;
   }
 
   ctx.save();
   ctx.translate(IMAGE_SIZE / 2, IMAGE_SIZE / 2);
   if (augment) {
-    ctx.rotate((Math.random() - 0.5) * (Math.PI / 6)); // ±15 度
-    if (Math.random() < 0.5) ctx.scale(-1, 1);       // 左右翻轉
-    // 旋轉後放大一點，避免角落出現空白
-    const zoom = 1.2;
-    ctx.scale(zoom, zoom);
+    ctx.rotate((Math.random() - 0.5) * (Math.PI / 12)); // ±7.5 度
+    if (Math.random() < 0.5) ctx.scale(-1, 1);        // 左右翻轉
+    ctx.scale(1.12, 1.12);                            // 放大一點，避免旋轉後角落空白
   }
   ctx.drawImage(bitmap, cx - cropSide / 2, cy - cropSide / 2, cropSide, cropSide,
     -IMAGE_SIZE / 2, -IMAGE_SIZE / 2, IMAGE_SIZE, IMAGE_SIZE);
@@ -502,12 +512,80 @@ async function embed(featureModel, canvases) {
   return data;
 }
 
+// 讀一批照片，每張畫成 versions 個版本（第 0 個是原圖置中，其餘是變化版本）
+async function loadCanvases(items, versionsOf, augmentAll = false) {
+  const canvases = [], owners = [];
+  let failed = 0;
+  await Promise.all(items.map(async (item) => {
+    let bitmap;
+    try {
+      bitmap = await createImageBitmap(await item.file.getFile());
+    } catch (e) {
+      failed++;
+      item.broken = true;
+      return;
+    }
+    const versions = versionsOf(item);
+    for (let v = 0; v < versions; v++) {
+      canvases.push(drawImage(bitmap, augmentAll || v > 0));
+      owners.push(item);
+    }
+    bitmap.close();
+  }));
+  return { canvases, owners, failed };
+}
+
 function shuffle(arr) {
   for (let i = arr.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
     [arr[i], arr[j]] = [arr[j], arr[i]];
   }
   return arr;
+}
+
+// 帶標籤平滑和類別權重的損失函數
+function smoothedLoss(yTrue, yPred, sampleWeight) {
+  return tf.tidy(() => {
+    const n = yTrue.shape[1];
+    const smooth = yTrue.mul(1 - LABEL_SMOOTHING).add(LABEL_SMOOTHING / n);
+    const perSample = smooth.mul(yPred.clipByValue(1e-7, 1).log()).sum(1).neg();
+    return sampleWeight ? perSample.mul(sampleWeight).mean() : perSample.mean();
+  });
+}
+
+// 找出重複照片：特徵幾乎一樣的兩張照片
+// 同一類重複只留一張；不同類卻重複（同一張照片放在兩類），兩張都不用
+function findDuplicates(items, dim) {
+  const remove = new Set();
+  const pairs = [];
+  const N = items.length;
+  if (N < 2) return { remove, pairs };
+  const all = tf.tidy(() => {
+    const m = tf.tensor2d(flatten(items.map((it) => it.center), dim), [N, dim]);
+    return m.div(m.norm("euclidean", 1, true).add(1e-8));
+  });
+  const CHUNK = 256;
+  for (let start = 0; start < N; start += CHUNK) {
+    const end = Math.min(N, start + CHUNK);
+    const sims = tf.tidy(() => all.slice([start, 0], [end - start, dim]).matMul(all, false, true));
+    const data = sims.dataSync();
+    sims.dispose();
+    for (let r = 0; r < end - start; r++) {
+      const i = start + r;
+      for (let j = i + 1; j < N; j++) {
+        if (data[r * N + j] >= DUPLICATE_SIMILARITY) pairs.push([i, j]);
+      }
+    }
+  }
+  all.dispose();
+  for (const [i, j] of pairs) {
+    if (items[i].label === items[j].label) {
+      if (!remove.has(i)) remove.add(j);
+    } else {
+      remove.add(i); remove.add(j);
+    }
+  }
+  return { remove, pairs };
 }
 
 async function train() {
@@ -521,77 +599,98 @@ async function train() {
   ui.report.hidden = true;
   ui.chart.hidden = true;
 
+  const deep = ui.mode.value === "deep";
+  const headEpochs = Math.max(1, parseInt(ui.epochs.value, 10) || 40);
+  const ftEpochs = deep ? Math.max(1, parseInt(ui.ftEpochs.value, 10) || 12) : 0;
+  const totalEpochs = headEpochs + ftEpochs;
+  // 進度條：看照片 40%，訓練最後一段 15%（快速模式 60%），深度訓練 45%
+  const P = deep ? { embed: 0.4, head: 0.15, ft: 0.45 } : { embed: 0.4, head: 0.6, ft: 0 };
+  const setProgress = (v) => { ui.trainProgress.value = Math.min(1, v); };
+  let featureModel = null, head = null;
+
   try {
-    // --- 找照片、分成「練習用」和「考試用」 ---
+    // --- 找照片 ---
     const labels = classes.map((c) => c.name);
-    const valRatio = parseFloat(ui.val.value);
-    const trainItems = [], valItems = [];
-    for (let li = 0; li < labels.length; li++) {
-      const files = shuffle(await listImageFiles(await classDir(labels[li], true)));
-      if (files.length < 5) throw new Error(`「${labels[li]}」只有 ${files.length} 張照片，至少要 5 張（建議 50 張以上）`);
-      const nVal = Math.max(1, Math.round(files.length * valRatio));
-      files.forEach((f, i) => (i < nVal ? valItems : trainItems).push({ file: f, label: li }));
+    const n = labels.length;
+    let items = [];
+    for (let li = 0; li < n; li++) {
+      const files = await listImageFiles(await classDir(labels[li], true));
+      if (files.length < 5) throw new Error(`「${labels[li]}」只有 ${files.length} 張照片，至少要 5 張（建議 300 張以上）`);
+      files.forEach((f) => items.push({ file: f, label: li }));
     }
 
     const alpha = ui.base.value;
     ui.trainStatus.textContent = "載入 MobileNet 底子…（第一次需要網路）";
-    const featureModel = await loadFeatureModel(alpha);
+    featureModel = await loadFeatureModel(alpha);
     const dim = featureModel.outputs[0].shape[1];
-
-    // --- 讓 MobileNet 看每張照片，把照片變成一排數字（特徵） ---
     const augCount = parseInt(ui.aug.value, 10);
-    const trainFeats = [], trainLabels = [], valFeats = [], valLabels = [], valInfo = [];
-    const allItems = [...trainItems.map((x) => ({ ...x, val: false })), ...valItems.map((x) => ({ ...x, val: true }))];
-    const totalSteps = trainItems.length * (1 + augCount) + valItems.length;
-    let step = 0, skipped = 0;
     const BATCH = 16;
 
-    for (let i = 0; i < allItems.length; i += BATCH) {
+    // --- 第 1 輪：每張照片看一次（原圖），用來找重複照片 ---
+    let skipped = 0;
+    for (let i = 0; i < items.length; i += BATCH) {
       if (stopRequested) throw new Error("已停止");
-      const batch = allItems.slice(i, i + BATCH);
-      const canvases = [], owners = [];
-      await Promise.all(batch.map(async (item) => {
-        let bitmap;
-        try {
-          bitmap = await createImageBitmap(await item.file.getFile());
-        } catch (e) {
-          skipped++;
-          return;
-        }
-        const versions = item.val ? 1 : 1 + augCount;
-        for (let v = 0; v < versions; v++) {
-          canvases.push(drawImage(bitmap, v > 0));
-          owners.push(item);
-        }
-        bitmap.close();
-      }));
-      if (canvases.length === 0) continue;
-      const data = await embed(featureModel, canvases);
-      owners.forEach((item, k) => {
-        const vec = data.slice(k * dim, (k + 1) * dim);
-        if (item.val) { valFeats.push(vec); valLabels.push(item.label); valInfo.push(item); }
-        else { trainFeats.push(vec); trainLabels.push(item.label); }
-      });
-      step += canvases.length;
-      ui.trainProgress.value = 0.5 * step / totalSteps;
-      ui.trainStatus.textContent = `看照片中… ${Math.min(step, totalSteps)} / ${totalSteps}`;
+      const { canvases, owners, failed } = await loadCanvases(items.slice(i, i + BATCH), () => 1);
+      skipped += failed;
+      if (canvases.length) {
+        const data = await embed(featureModel, canvases);
+        owners.forEach((item, k) => { item.center = data.slice(k * dim, (k + 1) * dim); });
+      }
+      setProgress(P.embed * 0.4 * (i + BATCH) / items.length);
+      ui.trainStatus.textContent = `看照片中（第 1 輪）… ${Math.min(i + BATCH, items.length)} / ${items.length}`;
       await tf.nextFrame();
     }
+    items = items.filter((it) => !it.broken);
 
-    // --- 訓練最後一小段（分類頭） ---
-    const n = labels.length;
-    const xs = tf.tensor2d(flatten(trainFeats, dim), [trainFeats.length, dim]);
-    const ys = tf.oneHot(tf.tensor1d(trainLabels, "int32"), n).toFloat();
-    const vx = tf.tensor2d(flatten(valFeats, dim), [valFeats.length, dim]);
-    const vy = tf.oneHot(tf.tensor1d(valLabels, "int32"), n).toFloat();
+    ui.trainStatus.textContent = "找重複照片…";
+    await tf.nextFrame();
+    const dup = findDuplicates(items, dim);
+    const duplicates = [...dup.remove].map((i) => items[i]);
+    items = items.filter((_, i) => !dup.remove.has(i));
+
+    // --- 分成「練習用」和「考試用」 ---
+    const valRatio = parseFloat(ui.val.value);
+    const trainItems = [], valItems = [];
+    for (let li = 0; li < n; li++) {
+      const own = shuffle(items.filter((it) => it.label === li));
+      if (own.length < 3) throw new Error(`「${labels[li]}」去掉重複和壞掉的照片後只剩 ${own.length} 張`);
+      const nVal = Math.max(1, Math.round(own.length * valRatio));
+      own.forEach((it, i) => (i < nVal ? valItems : trainItems).push(it));
+    }
+
+    // --- 第 2 輪：練習照片的變化版本 ---
+    const trainFeats = [], trainLabels = [];
+    trainItems.forEach((it) => { trainFeats.push(it.center); trainLabels.push(it.label); });
+    if (augCount > 0) {
+      for (let i = 0; i < trainItems.length; i += BATCH) {
+        if (stopRequested) throw new Error("已停止");
+        const { canvases, owners } = await loadCanvases(trainItems.slice(i, i + BATCH), () => augCount, true);
+        if (canvases.length) {
+          const data = await embed(featureModel, canvases);
+          owners.forEach((item, k) => { trainFeats.push(data.slice(k * dim, (k + 1) * dim)); trainLabels.push(item.label); });
+        }
+        setProgress(P.embed * (0.4 + 0.6 * (i + BATCH) / trainItems.length));
+        ui.trainStatus.textContent = `看照片中（第 2 輪，變化版本）… ${Math.min(i + BATCH, trainItems.length)} / ${trainItems.length}`;
+        await tf.nextFrame();
+      }
+    }
+    setProgress(P.embed);
 
     // 照片少的類別給比較高的權重，避免模型偏心照片多的類別
     const counts = new Array(n).fill(0);
-    trainLabels.forEach((l) => counts[l]++);
-    const classWeight = {};
-    counts.forEach((c, i) => { classWeight[i] = trainLabels.length / (n * Math.max(1, c)); });
+    trainItems.forEach((it) => counts[it.label]++);
+    const classWeights = counts.map((c) => trainItems.length / (n * Math.max(1, c)));
 
-    const head = tf.sequential({
+    // --- 階段 A：訓練最後一小段（分類頭） ---
+    const xs = tf.tensor2d(flatten(trainFeats, dim), [trainFeats.length, dim]);
+    const ys = tf.oneHot(tf.tensor1d(trainLabels, "int32"), n).toFloat();
+    const valFeats = valItems.map((it) => it.center);
+    const vx = tf.tensor2d(flatten(valFeats, dim), [valFeats.length, dim]);
+    const vy = tf.oneHot(tf.tensor1d(valItems.map((it) => it.label), "int32"), n).toFloat();
+    const classWeight = {};
+    classWeights.forEach((w, i) => { classWeight[i] = w; });
+
+    head = tf.sequential({
       layers: [
         tf.layers.dense({ inputShape: [dim], units: 128, activation: "relu",
           kernelRegularizer: tf.regularizers.l2({ l2: 1e-4 }) }),
@@ -599,14 +698,14 @@ async function train() {
         tf.layers.dense({ units: n, activation: "softmax" }),
       ],
     });
-    head.compile({ optimizer: tf.train.adam(0.001), loss: "categoricalCrossentropy", metrics: ["accuracy"] });
+    head.compile({ optimizer: tf.train.adam(0.001), loss: (a, b) => smoothedLoss(a, b), metrics: ["accuracy"] });
 
-    const epochs = Math.max(1, parseInt(ui.epochs.value, 10) || 60);
     const history = [];
-    let best = { acc: -1, loss: Infinity, epoch: 0, weights: null };
+    window.lastTrainHistory = history; // 給自動測試用
+    let best = { acc: -1, loss: Infinity, epoch: 0, weights: null, phase: "A" };
 
     await head.fit(xs, ys, {
-      epochs,
+      epochs: headEpochs,
       batchSize: 64,
       shuffle: true,
       validationData: [vx, vy],
@@ -618,47 +717,169 @@ async function train() {
           // 記住「考試成績最好」的那一回合
           if (acc > best.acc || (acc === best.acc && logs.val_loss < best.loss)) {
             if (best.weights) best.weights.forEach((w) => w.dispose());
-            best = { acc, loss: logs.val_loss, epoch: epoch + 1, weights: head.getWeights().map((w) => w.clone()) };
+            best = { acc, loss: logs.val_loss, epoch: epoch + 1, weights: head.getWeights().map((w) => w.clone()), phase: "A" };
           }
-          ui.trainProgress.value = 0.5 + 0.5 * (epoch + 1) / epochs;
-          ui.trainStatus.textContent = `訓練中… 第 ${epoch + 1} / ${epochs} 回合，考試正確率 ${(acc * 100).toFixed(1)}%`;
-          drawChart(history, epochs);
+          setProgress(P.embed + P.head * (epoch + 1) / headEpochs);
+          ui.trainStatus.textContent = `訓練最後一段… 第 ${epoch + 1} / ${headEpochs} 回合，考試正確率 ${pct(acc)}`;
+          drawChart(history, totalEpochs, headEpochs);
           if (stopRequested) head.stopTraining = true;
           await tf.nextFrame();
         },
       },
     });
-
     if (best.weights) {
       head.setWeights(best.weights);
       best.weights.forEach((w) => w.dispose());
+      best.weights = null;
     }
+    xs.dispose(); ys.dispose(); vy.dispose();
 
-    // --- 用考試照片打分數 ---
-    const probs = head.predict(vx);
-    const probData = await probs.array();
-    probs.dispose();
-    xs.dispose(); ys.dispose(); vx.dispose(); vy.dispose();
+    let probData;
+    if (deep && !stopRequested) {
+      // --- 階段 B：深度訓練，連 MobileNet 後面幾層一起微調 ---
+      const result = await fineTune({
+        featureModel, head, trainItems, valItems, n, epochs: ftEpochs, classWeights,
+        startAcc: best.acc,
+        onEpoch: (epoch, trainAcc, valAcc) => {
+          history.push({ train: trainAcc, val: valAcc });
+          drawChart(history, totalEpochs, headEpochs);
+          setProgress(P.embed + P.head + P.ft * (epoch + 1) / ftEpochs);
+        },
+        onStep: (epoch, done, total) => {
+          setProgress(P.embed + P.head + P.ft * (epoch + done / total) / ftEpochs);
+          ui.trainStatus.textContent = `深度訓練… 第 ${epoch + 1} / ${ftEpochs} 回合（${done} / ${total}）`;
+        },
+      });
+      if (result.improved) best = { acc: result.acc, epoch: headEpochs + result.epoch, phase: "B" };
+      probData = result.probData;
+    }
+    if (!probData) {
+      const probs = head.predict(vx);
+      probData = await probs.array();
+      probs.dispose();
+    }
+    vx.dispose();
 
-    const report = makeReport(labels, valLabels, probData, valInfo, best, {
-      trainCount: trainItems.length, valCount: valItems.length, skipped, alpha, augCount, epochs,
+    const report = makeReport(labels, valItems.map((it) => it.label), probData, valItems, best, {
+      trainCount: trainItems.length, valCount: valItems.length, skipped, alpha, augCount,
+      epochs: totalEpochs, deep, duplicates: duplicates.length, duplicateFiles: duplicates,
     });
 
-    if (trained && trained.head !== head) trained.head.dispose();
+    if (trained) { trained.head.dispose(); trained.featureModel.dispose(); }
     trained = { featureModel, head, labels, alpha, report };
+    featureModel = null; head = null;
     showReport(report);
     ui.trainStatus.textContent = stopRequested
       ? "已停止，使用目前為止最好的結果。"
-      : `完成！使用第 ${best.epoch} 回合的結果。`;
-    ui.trainProgress.value = 1;
+      : deep && best.phase !== "B"
+        ? `完成！深度訓練沒有比較好，使用第一階段的結果（第 ${best.epoch} 回合）。`
+        : `完成！使用第 ${best.epoch} 回合的結果${best.phase === "B" ? "（深度訓練）" : ""}。`;
+    setProgress(1);
   } catch (e) {
     console.error(e);
     ui.trainStatus.textContent = e.message === "已停止" ? "已停止。" : "訓練失敗：" + e.message;
+    if (featureModel) featureModel.dispose();
+    if (head) head.dispose();
   } finally {
     busy = false;
     ui.stopTrain.hidden = true;
     updateButtons();
   }
+}
+
+// 用完整模型（MobileNet + 分類頭）對考試照片打分數
+async function evaluateFull(featureModel, head, valItems) {
+  const probData = [];
+  const BATCH = 32;
+  for (let i = 0; i < valItems.length; i += BATCH) {
+    const batch = valItems.slice(i, i + BATCH);
+    const { canvases, owners } = await loadCanvases(batch, () => 1);
+    if (!canvases.length) continue;
+    const x = toInput(canvases);
+    const p = tf.tidy(() => head.predict(featureModel.predict(x)));
+    const arr = await p.array();
+    x.dispose(); p.dispose();
+    // 照原本順序放回去（壞掉的照片已在第 1 輪排除，這裡每張都會有結果）
+    const byItem = new Map(owners.map((o, k) => [o, arr[k]]));
+    batch.forEach((it) => probData.push(byItem.get(it)));
+    await tf.nextFrame();
+  }
+  return probData;
+}
+
+function accuracyOf(probData, valItems) {
+  let correct = 0;
+  probData.forEach((p, i) => { if (p.indexOf(Math.max(...p)) === valItems[i].label) correct++; });
+  return correct / Math.max(1, probData.length);
+}
+
+async function fineTune({ featureModel, head, trainItems, valItems, n, epochs, classWeights, startAcc, onEpoch, onStep }) {
+  const mobilenet = featureModel.layers[0];
+  const start = mobilenet.layers.findIndex((l) => l.name.startsWith(FINE_TUNE_FROM));
+  const vars = [
+    ...mobilenet.layers.slice(start).flatMap((l) => l.trainableWeights),
+    ...head.trainableWeights,
+  ].map((w) => w.val);
+  const optimizer = tf.train.adam(FINE_TUNE_LR);
+  const BATCH = 32;
+  // 學習率：第一回合慢慢加大（避免一開始就把 MobileNet 弄亂），之後慢慢變小
+  const stepsPerEpoch = Math.ceil(trainItems.length / BATCH);
+  const totalSteps = stepsPerEpoch * epochs;
+  let step = 0;
+  const learningRateAt = (k) => FINE_TUNE_LR * Math.min(1, (k + 1) / stepsPerEpoch) *
+    0.5 * (1 + Math.cos(Math.PI * k / totalSteps));
+
+  // 一開始的成績（階段 A 最好的結果），只有比它好才換掉
+  // 先存一份開始時的參數，深度訓練沒有變好就還原
+  let bestAcc = startAcc, bestEpoch = 0, bestProbs = null;
+  let bestVals = vars.map((v) => tf.keep(v.clone()));
+
+  for (let epoch = 0; epoch < epochs; epoch++) {
+    if (stopRequested) break;
+    const order = shuffle([...trainItems]);
+    let correct = 0, seen = 0;
+    for (let i = 0; i < order.length; i += BATCH) {
+      if (stopRequested) break;
+      // 每一回合都重新隨機變化，模型每次看到的樣子都不一樣
+      const { canvases, owners } = await loadCanvases(order.slice(i, i + BATCH), () => 1, true);
+      if (!canvases.length) continue;
+      const x = toInput(canvases);
+      const y = tf.tidy(() => tf.oneHot(tf.tensor1d(owners.map((o) => o.label), "int32"), n).toFloat());
+      const w = tf.tensor1d(owners.map((o) => classWeights[o.label]));
+      let preds = null;
+      optimizer.learningRate = learningRateAt(step++);
+      optimizer.minimize(() => {
+        // MobileNet 的 BatchNorm 維持固定（training: false），只有分類頭的 dropout 開著
+        const feats = featureModel.apply(x, { training: false });
+        const p = head.apply(feats, { training: true });
+        preds = tf.keep(p.argMax(1));
+        return smoothedLoss(y, p, w);
+      }, false, vars);
+      const predArr = await preds.data();
+      owners.forEach((o, k) => { if (predArr[k] === o.label) correct++; });
+      seen += owners.length;
+      tf.dispose([x, y, w, preds]);
+      onStep(epoch, Math.min(i + BATCH, order.length), order.length);
+      await tf.nextFrame();
+    }
+    if (stopRequested && seen < order.length) break;
+
+    const probData = await evaluateFull(featureModel, head, valItems);
+    const valAcc = accuracyOf(probData, valItems);
+    onEpoch(epoch, correct / Math.max(1, seen), valAcc);
+    if (valAcc > bestAcc) {
+      tf.dispose(bestVals);
+      bestVals = vars.map((v) => tf.keep(v.clone()));
+      bestAcc = valAcc; bestEpoch = epoch + 1; bestProbs = probData;
+    }
+  }
+  optimizer.dispose();
+
+  vars.forEach((v, i) => v.assign(bestVals[i]));
+  tf.dispose(bestVals);
+  if (bestProbs) return { improved: true, acc: bestAcc, epoch: bestEpoch, probData: bestProbs };
+  // 深度訓練沒有比較好：已還原成階段 A 的結果
+  return { improved: false, probData: null };
 }
 
 function flatten(vectors, dim) {
@@ -667,7 +888,7 @@ function flatten(vectors, dim) {
   return out;
 }
 
-function drawChart(history, epochs) {
+function drawChart(history, epochs, headEpochs = epochs) {
   const c = ui.chart;
   c.hidden = false;
   const ctx = c.getContext("2d");
@@ -690,6 +911,13 @@ function drawChart(history, epochs) {
     });
     ctx.stroke(); ctx.lineWidth = 1;
   };
+  if (headEpochs < epochs) {
+    // 虛線：從這裡開始深度訓練
+    const x = pad + ((headEpochs - 0.5) / Math.max(1, epochs - 1)) * (W - pad - 10);
+    ctx.setLineDash([4, 4]); ctx.strokeStyle = "#8A5A00";
+    ctx.beginPath(); ctx.moveTo(x, pad); ctx.lineTo(x, H - pad); ctx.stroke();
+    ctx.setLineDash([]); ctx.fillStyle = "#8A5A00"; ctx.fillText("深度訓練 →", x + 4, H - pad - 4);
+  }
   line("train", "#9DB88A");
   line("val", "#3F6B2A");
   ctx.fillStyle = "#9DB88A"; ctx.fillText("■ 練習題正確率", pad + 10, 14);
@@ -738,9 +966,10 @@ function showReport(r) {
   ui.report.innerHTML = `
     <h3>成績單</h3>
     <p class="big">考試正確率：<b class="${pctClass(r.acc)}">${pct(r.acc)}</b>
-      <span class="muted small">（用 ${r.valCount} 張模型沒看過的照片考試，練習用了 ${r.trainCount} 張${r.skipped ? `，${r.skipped} 張壞掉的照片已略過` : ""}）</span></p>
+      <span class="muted small">（用 ${r.valCount} 張模型沒看過的照片考試，練習用了 ${r.trainCount} 張${r.skipped ? `，${r.skipped} 張壞掉的照片已略過` : ""}${r.duplicates ? `，${r.duplicates} 張重複照片已排除` : ""}）</span></p>
     <p>網頁設定信心度 80% 以上才顯示答案：有 <b>${pct(r.confidentRatio)}</b> 的照片達到 80%，這些照片裡答對 <b>${pct(r.confidentAcc)}</b>。</p>
     <table><thead><tr><th>類別</th><th>答對</th><th>正確率</th><th>最容易搞混</th></tr></thead><tbody>${rows}</tbody></table>
+    ${r.duplicates ? `<details><summary>排除的重複照片（${r.duplicates} 張）</summary><p class="muted small">這些照片和別張幾乎一模一樣，訓練時沒有用。如果同一張照片出現在兩個類別，兩張都會排除，請檢查哪一個放錯了。</p><p class="small">${r.duplicateFiles.slice(0, 200).map((it) => `${r.labels[it.label]}／${it.file.name}`).join("、")}</p></details>` : ""}
     <h3>答錯的照片（最有把握卻答錯的排前面）</h3>
     <p class="muted small">看看是不是照片本身有問題（例如只拍到手、拍到別的動物、太模糊）。有問題就從資料夾刪掉，再訓練一次。檔名可以在工作資料夾的「照片」裡找到。</p>
     <div class="wrong-grid" id="wrong-grid"></div>`;
@@ -865,7 +1094,8 @@ function reportText(r) {
   const lines = [
     "蛇類模型成績單",
     "匯出時間：" + new Date().toLocaleString("zh-TW"),
-    `模型大小：MobileNet ${r.alpha}，每張照片變化版本：${r.augCount}，訓練回合：${r.epochs}（使用第 ${r.bestEpoch} 回合）`,
+    `訓練方式：${r.deep ? "深度訓練" : "快速訓練"}，模型大小：MobileNet ${r.alpha}，每張照片變化版本：${r.augCount}，訓練回合：${r.epochs}（使用第 ${r.bestEpoch} 回合）`,
+    `排除重複照片：${r.duplicates || 0} 張`,
     `練習照片：${r.trainCount} 張，考試照片：${r.valCount} 張`,
     `考試正確率：${pct(r.acc)}`,
     `信心度 80% 以上的照片：${pct(r.confidentRatio)}，其中答對 ${pct(r.confidentAcc)}`,
