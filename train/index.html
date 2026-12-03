@@ -81,6 +81,13 @@
         <label>最後一段的訓練回合
           <input id="epochs" type="number" min="5" max="300" value="40">
         </label>
+        <label>深度訓練範圍
+          <select id="ft-range">
+            <option value="block_14_" selected>標準（最後約 1/5）</option>
+            <option value="block_11_">加大（最後約 1/3）</option>
+            <option value="block_8_">最大（最後約一半）</option>
+          </select>
+        </label>
         <label>深度訓練回合
           <input id="ft-epochs" type="number" min="1" max="100" value="12">
         </label>
