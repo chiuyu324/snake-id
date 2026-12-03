@@ -765,13 +765,24 @@ async function train() {
     }
     vx.dispose();
 
-    const report = makeReport(labels, valItems.map((it) => it.label), probData, valItems, best, {
+    // --- 一張照片看好幾次再平均（原圖、左右翻轉、放大一點），和只看一次比較 ---
+    ui.trainStatus.textContent = "用「多看幾次」再考一次…";
+    const trueLabels = valItems.map((it) => it.label);
+    const ttaProbs = await evaluateTTA(featureModel, head, valItems);
+    const plain = { acc: accuracyOf(probData, valItems), venom: venomReport(labels, trueLabels, probData, valItems) };
+    const tta = { acc: accuracyOf(ttaProbs, valItems), venom: venomReport(labels, trueLabels, ttaProbs, valItems) };
+    // 網頁最在意有毒判斷：多看幾次的有毒判斷比較好（或一樣好但蛇名比較準）才使用
+    const score = (x) => (x.venom ? x.venom.sumAcc - x.venom.dangerousRate : 0) + x.acc * 0.001;
+    const useTTA = score(tta) > score(plain); // 一樣好就只看一次，手機比較快
+
+    const report = makeReport(labels, trueLabels, useTTA ? ttaProbs : probData, valItems, best, {
+      useTTA, plain, tta,
       trainCount: trainItems.length, valCount: valItems.length, skipped, alpha, augCount,
       epochs: totalEpochs, deep, ftRange: deep ? FINE_TUNE_RANGES[ui.ftRange.value] : null, duplicates: duplicates.length, duplicateFiles: duplicates,
     });
 
     if (trained) { trained.head.dispose(); trained.featureModel.dispose(); }
-    trained = { featureModel, head, labels, alpha, report };
+    trained = { featureModel, head, labels, alpha, report, useTTA };
     featureModel = null; head = null;
     showReport(report);
     ui.trainStatus.textContent = stopRequested
@@ -810,6 +821,52 @@ async function evaluateFull(featureModel, head, valItems) {
     await tf.nextFrame();
   }
   return probData;
+}
+
+// 多看幾次：每張照片看 3 個版本，把機率平均
+const TTA_VIEWS = [
+  { flip: false, zoom: 1 },
+  { flip: true, zoom: 1 },
+  { flip: false, zoom: 0.85 },
+];
+
+function drawView(bitmap, { flip, zoom }) {
+  const canvas = document.createElement("canvas");
+  canvas.width = IMAGE_SIZE;
+  canvas.height = IMAGE_SIZE;
+  const ctx = canvas.getContext("2d");
+  const side = Math.min(bitmap.width, bitmap.height) * zoom;
+  const sx = (bitmap.width - side) / 2, sy = (bitmap.height - side) / 2;
+  if (flip) { ctx.translate(IMAGE_SIZE, 0); ctx.scale(-1, 1); }
+  ctx.drawImage(bitmap, sx, sy, side, side, 0, 0, IMAGE_SIZE, IMAGE_SIZE);
+  return canvas;
+}
+
+async function predictTTA(featureModel, head, bitmaps) {
+  const canvases = [];
+  bitmaps.forEach((b) => TTA_VIEWS.forEach((v) => canvases.push(drawView(b, v))));
+  const x = toInput(canvases);
+  const p = tf.tidy(() => {
+    const probs = head.predict(featureModel.predict(x));
+    const n = probs.shape[1];
+    return probs.reshape([bitmaps.length, TTA_VIEWS.length, n]).mean(1);
+  });
+  const arr = await p.array();
+  x.dispose(); p.dispose();
+  return arr;
+}
+
+async function evaluateTTA(featureModel, head, valItems) {
+  const out = [];
+  const BATCH = 16;
+  for (let i = 0; i < valItems.length; i += BATCH) {
+    const batch = valItems.slice(i, i + BATCH);
+    const bitmaps = await Promise.all(batch.map(async (it) => createImageBitmap(await it.file.getFile())));
+    out.push(...await predictTTA(featureModel, head, bitmaps));
+    bitmaps.forEach((b) => b.close());
+    await tf.nextFrame();
+  }
+  return out;
 }
 
 function accuracyOf(probData, valItems) {
@@ -1021,6 +1078,18 @@ function venomReport(labels, trueLabels, probData, valInfo) {
   return r;
 }
 
+function ttaHtml(r) {
+  if (!r.plain || !r.tta) return "";
+  const row = (name, x, used) => `<tr${used ? ' class="good"' : ""}><td>${name}${used ? "（使用）" : ""}</td><td>${pct(x.acc)}</td>` +
+    `<td>${x.venom ? pct(x.venom.sumAcc) : "—"}</td><td>${x.venom ? x.venom.dangerous.length : "—"}</td></tr>`;
+  return `
+    <h3>只看一次 vs 多看幾次</h3>
+    <p class="muted small">「多看幾次」是把照片的原圖、左右翻轉、放大一點各看一次，再把答案平均。小工具會自動選有毒判斷比較好的那個，下面的成績單都是用選到的方法算的。</p>
+    <table><thead><tr><th>方法</th><th>蛇名正確率</th><th>有毒 / 無毒判斷</th><th>有毒蛇被說成無毒</th></tr></thead><tbody>
+      ${row("只看一次", r.plain, !r.useTTA)}${row("多看幾次", r.tta, r.useTTA)}
+    </tbody></table>`;
+}
+
 function venomHtml(v) {
   if (!v) return "";
   const rows = Object.entries(v.perSpecies).map(([name, s]) => {
@@ -1071,6 +1140,7 @@ function showReport(r) {
     <p class="big">考試正確率：<b class="${pctClass(r.acc)}">${pct(r.acc)}</b>
       <span class="muted small">（用 ${r.valCount} 張模型沒看過的照片考試，練習用了 ${r.trainCount} 張${r.skipped ? `，${r.skipped} 張壞掉的照片已略過` : ""}${r.duplicates ? `，${r.duplicates} 張重複照片已排除` : ""}）</span></p>
     <p>網頁設定信心度 80% 以上才顯示答案：有 <b>${pct(r.confidentRatio)}</b> 的照片達到 80%，這些照片裡答對 <b>${pct(r.confidentAcc)}</b>。</p>
+    ${ttaHtml(r)}
     ${venomHtml(r.venom)}
     <h3>蛇名</h3>
     <table><thead><tr><th>類別</th><th>答對</th><th>正確率</th><th>最容易搞混</th></tr></thead><tbody>${rows}</tbody></table>
@@ -1100,11 +1170,18 @@ async function tryPhoto() {
   ui.tryPreview.src = canvas.toDataURL();
   ui.tryPreview.hidden = false;
 
-  const input = toInput([canvas]);
-  const feats = trained.featureModel.predict(input);
-  const probs = trained.head.predict(feats);
-  const p = await probs.data();
-  input.dispose(); feats.dispose(); probs.dispose();
+  let p;
+  if (trained.useTTA) {
+    const b2 = await createImageBitmap(file);
+    p = (await predictTTA(trained.featureModel, trained.head, [b2]))[0];
+    b2.close();
+  } else {
+    const input = toInput([canvas]);
+    const feats = trained.featureModel.predict(input);
+    const probs = trained.head.predict(feats);
+    p = Array.from(await probs.data());
+    input.dispose(); feats.dispose(); probs.dispose();
+  }
 
   const top = trained.labels.map((name, i) => ({ name, p: p[i] })).sort((a, b) => b.p - a.p).slice(0, 3);
   ui.tryResult.innerHTML = top.map((t, i) =>
@@ -1164,6 +1241,9 @@ async function exportModel() {
         trainPhotos: r.trainCount,
         validationPhotos: r.valCount,
         preprocess: "center crop, 224x224, pixel / 127.5 - 1",
+        // 網頁接上模型時：useTTA 為 true 就把下面幾個版本的機率平均
+        useTTA: trained.useTTA,
+        ttaViews: trained.useTTA ? TTA_VIEWS : [],
       },
       modelName: "snake-id",
       labels: trained.labels,
@@ -1195,6 +1275,9 @@ function reportText(r) {
     "匯出時間：" + new Date().toLocaleString("zh-TW"),
     `訓練方式：${r.deep ? `深度訓練，範圍${r.ftRange}` : "快速訓練"}，模型大小：MobileNet ${r.alpha}，每張照片變化版本：${r.augCount}，訓練回合：${r.epochs}（使用第 ${r.bestEpoch} 回合）`,
     `排除重複照片：${r.duplicates || 0} 張`,
+    ...(r.plain && r.tta ? [`只看一次：蛇名 ${pct(r.plain.acc)}${r.plain.venom ? `，有毒判斷 ${pct(r.plain.venom.sumAcc)}，有毒被說成無毒 ${r.plain.venom.dangerous.length} 張` : ""}`,
+      `多看幾次：蛇名 ${pct(r.tta.acc)}${r.tta.venom ? `，有毒判斷 ${pct(r.tta.venom.sumAcc)}，有毒被說成無毒 ${r.tta.venom.dangerous.length} 張` : ""}`,
+      `使用：${r.useTTA ? "多看幾次" : "只看一次"}`] : []),
     `練習照片：${r.trainCount} 張，考試照片：${r.valCount} 張`,
     `考試正確率：${pct(r.acc)}`,
     `信心度 80% 以上的照片：${pct(r.confidentRatio)}，其中答對 ${pct(r.confidentAcc)}`,
