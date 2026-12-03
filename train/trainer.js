@@ -443,7 +443,8 @@ async function downloadClass(c, target, onProgress) {
 
 // 深度訓練時，從 MobileNet 的這一層開始一起微調（後面約 1/6 的層）
 const FINE_TUNE_FROM = "block_14_";
-const FINE_TUNE_LR = 0.00003;
+// 網址加上 ?lr=0.0001 可以改學習率（進階）
+const FINE_TUNE_LR = parseFloat(new URLSearchParams(location.search).get("lr")) || 0.00003;
 // 標籤平滑：不讓模型把答案練到 100%，信心度比較誠實
 const LABEL_SMOOTHING = 0.1;
 // 兩張照片的特徵相似到這個程度，就當作重複照片
@@ -770,7 +771,9 @@ async function train() {
     showReport(report);
     ui.trainStatus.textContent = stopRequested
       ? "已停止，使用目前為止最好的結果。"
-      : `完成！使用第 ${best.epoch} 回合的結果${best.phase === "B" ? "（深度訓練）" : ""}。`;
+      : deep && best.phase !== "B"
+        ? `完成！深度訓練沒有比較好，使用第一階段的結果（第 ${best.epoch} 回合）。`
+        : `完成！使用第 ${best.epoch} 回合的結果${best.phase === "B" ? "（深度訓練）" : ""}。`;
     setProgress(1);
   } catch (e) {
     console.error(e);
@@ -819,6 +822,12 @@ async function fineTune({ featureModel, head, trainItems, valItems, n, epochs, c
   ].map((w) => w.val);
   const optimizer = tf.train.adam(FINE_TUNE_LR);
   const BATCH = 32;
+  // 學習率：第一回合慢慢加大（避免一開始就把 MobileNet 弄亂），之後慢慢變小
+  const stepsPerEpoch = Math.ceil(trainItems.length / BATCH);
+  const totalSteps = stepsPerEpoch * epochs;
+  let step = 0;
+  const learningRateAt = (k) => FINE_TUNE_LR * Math.min(1, (k + 1) / stepsPerEpoch) *
+    0.5 * (1 + Math.cos(Math.PI * k / totalSteps));
 
   // 一開始的成績（階段 A 最好的結果），只有比它好才換掉
   // 先存一份開始時的參數，深度訓練沒有變好就還原
@@ -838,6 +847,7 @@ async function fineTune({ featureModel, head, trainItems, valItems, n, epochs, c
       const y = tf.tidy(() => tf.oneHot(tf.tensor1d(owners.map((o) => o.label), "int32"), n).toFloat());
       const w = tf.tensor1d(owners.map((o) => classWeights[o.label]));
       let preds = null;
+      optimizer.learningRate = learningRateAt(step++);
       optimizer.minimize(() => {
         // MobileNet 的 BatchNorm 維持固定（training: false），只有分類頭的 dropout 開著
         const feats = featureModel.apply(x, { training: false });
