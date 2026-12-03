@@ -946,12 +946,109 @@ function makeReport(labels, trueLabels, probData, valInfo, best, meta) {
   wrong.sort((a, b) => b.conf - a.conf);
   return {
     labels, perClass, wrong,
+    venom: venomReport(labels, trueLabels, probData, valInfo),
     acc: correct / Math.max(1, probData.length),
     confidentRatio: confident / Math.max(1, probData.length),
     confidentAcc: confidentCorrect / Math.max(1, confident),
     bestEpoch: best.epoch,
     ...meta,
   };
+}
+
+// 有毒判斷：網頁真正在意的是「有沒有毒」，不是蛇名
+const SHOW_THRESHOLD = 0.8; // 和網頁 app.js 的 confidenceThreshold 一樣
+
+function venomReport(labels, trueLabels, probData, valInfo) {
+  const flag = labels.map((name) => {
+    const c = CLASSES.find((x) => x.name === name);
+    return c ? c.venomous : null;
+  });
+  if (!flag.includes(true) || !flag.includes(false)) return null; // 要同時有有毒和無毒的蛇才有意義
+
+  const r = {
+    snakes: 0, sumCorrect: 0,               // 用「機率加總」判斷有毒 / 無毒
+    venomTotal: 0, dangerous: [], retake: 0, unsure: 0, venomShown: 0,
+    safeTotal: 0, safeShown: 0, safeWrongVenom: 0,
+    perSpecies: {},                          // 每種有毒蛇：被認成無毒蛇幾次、被網頁直接說無毒幾次
+  };
+  probData.forEach((p, i) => {
+    const t = trueLabels[i];
+    const truth = flag[t];
+    if (truth === null) return; // 「不是蛇」不算
+    r.snakes++;
+
+    // 方法一：有毒機率加總 vs 無毒機率加總
+    let pV = 0, pN = 0, pX = 0;
+    p.forEach((v, j) => { if (flag[j] === true) pV += v; else if (flag[j] === false) pN += v; else pX += v; });
+    const sumSaysVenom = pV >= pN && pV >= pX;
+    const sumSaysSafe = pN > pV && pN >= pX;
+    if ((truth && sumSaysVenom) || (!truth && sumSaysSafe)) r.sumCorrect++;
+
+    // 方法二：照網頁現在的規則（app.js 的 showResult）
+    const pred = p.indexOf(Math.max(...p));
+    const conf = p[pred];
+    let app;
+    if (flag[pred] === null) app = "retake";              // 沒有偵測到蛇，請再拍一次
+    else if (conf < SHOW_THRESHOLD) app = "unsure";       // 無法確定，可能有毒
+    else app = flag[pred] ? "venom" : "safe";
+
+    if (truth) {
+      r.venomTotal++;
+      const s = (r.perSpecies[labels[t]] ||= { total: 0, asSafeSpecies: 0, shownSafe: 0, to: {} });
+      s.total++;
+      if (flag[pred] === false) { s.asSafeSpecies++; s.to[labels[pred]] = (s.to[labels[pred]] || 0) + 1; }
+      if (app === "safe") {
+        s.shownSafe++;
+        r.dangerous.push({ item: valInfo[i], truth: labels[t], pred: labels[pred], conf });
+      } else if (app === "retake") r.retake++;
+      else if (app === "unsure") r.unsure++;
+      else r.venomShown++;
+    } else {
+      r.safeTotal++;
+      if (app === "safe") r.safeShown++;
+      else if (app === "venom") r.safeWrongVenom++;
+    }
+  });
+  r.sumAcc = r.sumCorrect / Math.max(1, r.snakes);
+  r.dangerousRate = r.dangerous.length / Math.max(1, r.venomTotal);
+  r.dangerous.sort((a, b) => b.conf - a.conf);
+  return r;
+}
+
+function venomHtml(v) {
+  if (!v) return "";
+  const rows = Object.entries(v.perSpecies).map(([name, s]) => {
+    const top = Object.entries(s.to).sort((a, b) => b[1] - a[1])[0];
+    return `<tr><td>${name}</td><td>${s.total}</td>` +
+      `<td>${s.asSafeSpecies}${top ? `（最多是「${top[0]}」${top[1]} 次）` : ""}</td>` +
+      `<td class="${s.shownSafe ? "bad" : "good"}"><b>${s.shownSafe}</b></td></tr>`;
+  }).join("");
+  return `
+    <h3>有毒判斷（網頁最重要的事）</h3>
+    <p class="big">有毒 / 無毒判斷正確率：<b class="${pctClass(v.sumAcc)}">${pct(v.sumAcc)}</b>
+      <span class="muted small">（${v.snakes} 張蛇的考試照片；把所有有毒蛇的機率加起來、無毒蛇的機率加起來，比較哪邊大）</span></p>
+    <p>照網頁現在的規則（信心度 ${SHOW_THRESHOLD * 100}% 以上才給答案，不然說「可能有毒」），${v.venomTotal} 張<b>有毒蛇</b>的照片：</p>
+    <ul>
+      <li>直接說「有毒」：${v.venomShown} 張</li>
+      <li>說「無法確定，可能有毒」：${v.unsure} 張（安全，會提醒保持距離）</li>
+      <li>說「沒有偵測到蛇，請再拍」：${v.retake} 張</li>
+      <li class="${v.dangerous.length ? "bad" : "good"}"><b>直接說「無毒」（最危險）：${v.dangerous.length} 張（${pct(v.dangerousRate)}）</b></li>
+    </ul>
+    <p>${v.safeTotal} 張<b>無毒蛇</b>的照片：網頁直接說「無毒」${v.safeShown} 張，說成「有毒」${v.safeWrongVenom} 張，其餘是「可能有毒」或「請再拍」。</p>
+    <table><thead><tr><th>有毒蛇</th><th>考試張數</th><th>第一名猜成無毒蛇</th><th>網頁直接說無毒</th></tr></thead><tbody>${rows}</tbody></table>
+    ${v.dangerous.length ? `<h4>網頁會直接說「無毒」的有毒蛇照片</h4><div class="wrong-grid" id="danger-grid"></div>` : ""}`;
+}
+
+function addThumb(grid, w) {
+  (async () => {
+    const fig = document.createElement("figure");
+    const img = document.createElement("img");
+    img.src = URL.createObjectURL(await w.item.file.getFile());
+    const cap = document.createElement("figcaption");
+    cap.innerHTML = `正確：${w.truth}<br>猜成：<span class="bad">${w.pred}</span> ${pct(w.conf)}<br><span class="muted">${w.item.file.name}</span>`;
+    fig.append(img, cap);
+    grid.appendChild(fig);
+  })();
 }
 
 function pctClass(v) { return v >= 0.85 ? "good" : v >= 0.65 ? "mid" : "bad"; }
@@ -968,6 +1065,8 @@ function showReport(r) {
     <p class="big">考試正確率：<b class="${pctClass(r.acc)}">${pct(r.acc)}</b>
       <span class="muted small">（用 ${r.valCount} 張模型沒看過的照片考試，練習用了 ${r.trainCount} 張${r.skipped ? `，${r.skipped} 張壞掉的照片已略過` : ""}${r.duplicates ? `，${r.duplicates} 張重複照片已排除` : ""}）</span></p>
     <p>網頁設定信心度 80% 以上才顯示答案：有 <b>${pct(r.confidentRatio)}</b> 的照片達到 80%，這些照片裡答對 <b>${pct(r.confidentAcc)}</b>。</p>
+    ${venomHtml(r.venom)}
+    <h3>蛇名</h3>
     <table><thead><tr><th>類別</th><th>答對</th><th>正確率</th><th>最容易搞混</th></tr></thead><tbody>${rows}</tbody></table>
     ${r.duplicates ? `<details><summary>排除的重複照片（${r.duplicates} 張）</summary><p class="muted small">這些照片和別張幾乎一模一樣，訓練時沒有用。如果同一張照片出現在兩個類別，兩張都會排除，請檢查哪一個放錯了。</p><p class="small">${r.duplicateFiles.slice(0, 200).map((it) => `${r.labels[it.label]}／${it.file.name}`).join("、")}</p></details>` : ""}
     <h3>答錯的照片（最有把握卻答錯的排前面）</h3>
@@ -977,15 +1076,9 @@ function showReport(r) {
 
   const grid = $("wrong-grid");
   if (r.wrong.length === 0) grid.innerHTML = '<p class="good">全部答對！</p>';
-  r.wrong.slice(0, 60).forEach(async (w) => {
-    const fig = document.createElement("figure");
-    const img = document.createElement("img");
-    img.src = URL.createObjectURL(await w.item.file.getFile());
-    const cap = document.createElement("figcaption");
-    cap.innerHTML = `正確：${w.truth}<br>猜成：<span class="bad">${w.pred}</span> ${pct(w.conf)}<br><span class="muted">${w.item.file.name}</span>`;
-    fig.append(img, cap);
-    grid.appendChild(fig);
-  });
+  r.wrong.slice(0, 60).forEach((w) => addThumb(grid, w));
+  const danger = $("danger-grid");
+  if (danger) r.venom.dangerous.slice(0, 60).forEach((w) => addThumb(danger, w));
 }
 
 // =====================================================
@@ -1099,6 +1192,14 @@ function reportText(r) {
     `練習照片：${r.trainCount} 張，考試照片：${r.valCount} 張`,
     `考試正確率：${pct(r.acc)}`,
     `信心度 80% 以上的照片：${pct(r.confidentRatio)}，其中答對 ${pct(r.confidentAcc)}`,
+    ...(r.venom ? [
+      "",
+      "有毒判斷：",
+      `  有毒 / 無毒判斷正確率（機率加總）：${pct(r.venom.sumAcc)}`,
+      `  有毒蛇照片 ${r.venom.venomTotal} 張：直接說有毒 ${r.venom.venomShown}，可能有毒 ${r.venom.unsure}，請再拍 ${r.venom.retake}，直接說無毒（最危險）${r.venom.dangerous.length}（${pct(r.venom.dangerousRate)}）`,
+      `  無毒蛇照片 ${r.venom.safeTotal} 張：直接說無毒 ${r.venom.safeShown}，說成有毒 ${r.venom.safeWrongVenom}`,
+      ...Object.entries(r.venom.perSpecies).map(([name, s]) => `  ${name}：第一名猜成無毒蛇 ${s.asSafeSpecies} 次，網頁直接說無毒 ${s.shownSafe} 次`),
+    ] : []),
     "",
     "各類別：",
     ...r.perClass.map((c) => `  ${c.name}：${c.correct}/${c.total}（${pct(c.acc)}）` +
