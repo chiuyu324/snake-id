@@ -44,6 +44,7 @@
       <button id="capture-button" class="shutter" type="button" aria-label="拍照" disabled>
         <span class="shutter-inner"></span>
       </button>
+      <label class="photo-button">從相簿選照片<input id="photo-input" type="file" accept="image/*" hidden></label>
     </div>
 
     <p class="safety">無論結果為何，都請與蛇保持距離，不要觸碰或驅趕。</p>
@@ -64,6 +65,8 @@
     </section>
   </div>
 
+  <!-- TensorFlow.js：在瀏覽器裡跑辨識模型 -->
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
