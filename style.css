@@ -241,6 +241,17 @@ main {
   }
 }
 
+/* 結果卡片上方的照片縮圖 */
+.result-photo {
+  display: block;
+  width: 120px;
+  height: 120px;
+  margin: 0 auto 16px;
+  border-radius: 12px;
+  object-fit: cover;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+}
+
 .result-top {
   display: flex;
   align-items: center;
