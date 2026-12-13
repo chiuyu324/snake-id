@@ -48,6 +48,7 @@ const photoInput = document.getElementById("photo-input");
 
 const resultOverlay = document.getElementById("result-overlay");
 const resultCard = document.getElementById("result");
+const resultPhoto = document.getElementById("result-photo");
 const resultBadge = document.getElementById("result-badge");
 const resultDemo = document.getElementById("result-demo");
 const resultName = document.getElementById("result-name");
@@ -149,6 +150,7 @@ async function capture() {
   setStatus("辨識中…");
 
   const result = await classify(snapshot);
+  setThumbnail(snapshot);
   showResult(result);
   setStatus("");
 }
@@ -169,8 +171,20 @@ async function pickPhoto() {
   captureButton.disabled = true;
   setStatus("辨識中…");
   const result = await classify(snapshot);
+  setThumbnail(snapshot);
   showResult(result);
   setStatus("");
+}
+
+// 結果卡片上方的縮圖：照片中間的正方形（就是模型看的範圍）
+function setThumbnail(image) {
+  const size = 240;
+  const canvas = drawView(image, image.width, image.height);
+  const thumb = document.createElement("canvas");
+  thumb.width = thumb.height = size;
+  thumb.getContext("2d").drawImage(canvas, 0, 0, size, size);
+  resultPhoto.src = thumb.toDataURL("image/jpeg", 0.85);
+  resultPhoto.hidden = false;
 }
 
 // 按「關閉」：關掉結果對話框，回到相機
