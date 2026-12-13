@@ -1,15 +1,20 @@
 // =====================================================
 // 台灣蛇類辨識 — 主程式
-// v0.2：開啟相機、拍照，結果從畫面中間彈出（目前是「示範」資料）。
-// 之後接上模型時，只需要改 classify() 這個函式。
+// v0.8：接上訓練小工具（或 Teachable Machine）匯出的模型。
+// model 資料夾沒有模型時，會顯示「示範」結果。
 // =====================================================
 
 // ----- 設定 -----
 const CONFIG = {
-  // 之後 Teachable Machine 匯出的模型放在這個資料夾
+  // 訓練好的模型放在這個資料夾（model.json、weights.bin、metadata.json）
   modelUrl: "./model/",
-  // 信心度低於這個值，就當作「不確定」
-  confidenceThreshold: 0.8,
+  // 有毒判斷：把所有有毒蛇的機率加起來
+  //   加總 ≥ venomThreshold → 「可能有毒」；加總 ≥ venomSure → 直接說「有毒」
+  // metadata.json 裡有 venomThreshold（訓練小工具成績單上選的）時，用 metadata 的值
+  venomThreshold: 0.3,
+  venomSure: 0.6,
+  // 無毒蛇機率加總要到這個值，才直接說「無毒」
+  safeSure: 0.6,
 };
 
 // 13 個類別，以及是否有毒（之後模型的類別名稱要跟這裡一致）
@@ -39,6 +44,7 @@ const errorMessage = document.getElementById("error-message");
 const retryButton = document.getElementById("retry-button");
 const captureButton = document.getElementById("capture-button");
 const closeButton = document.getElementById("close-button");
+const photoInput = document.getElementById("photo-input");
 
 const resultOverlay = document.getElementById("result-overlay");
 const resultCard = document.getElementById("result");
@@ -147,6 +153,26 @@ async function capture() {
   setStatus("");
 }
 
+// 從相簿選一張照片辨識（電腦測試、或已經拍好的照片）
+async function pickPhoto() {
+  const file = photoInput.files[0];
+  photoInput.value = "";
+  if (!file) return;
+  const bitmap = await createImageBitmap(file);
+  snapshot.width = bitmap.width;
+  snapshot.height = bitmap.height;
+  snapshot.getContext("2d").drawImage(bitmap, 0, 0);
+  bitmap.close();
+
+  snapshot.hidden = false;
+  video.hidden = true;
+  captureButton.disabled = true;
+  setStatus("辨識中…");
+  const result = await classify(snapshot);
+  showResult(result);
+  setStatus("");
+}
+
 // 按「關閉」：關掉結果對話框，回到相機
 function closeResult() {
   resultOverlay.hidden = true;
@@ -158,13 +184,98 @@ function closeResult() {
 }
 
 // =====================================================
-// 辨識（目前是示範版）
-// 接上 Teachable Machine 模型後，這裡會改成真的辨識，
-// 回傳格式維持不變：{ name, confidence, demo }
+// 辨識
 // =====================================================
 
+const IMAGE_SIZE = 224;
+let model = null;       // 載入的模型
+let labels = [];        // 類別名稱（照 metadata.json 的順序）
+let ttaViews = [];      // 「多看幾次」的版本；空的就只看一次
+let modelReady = loadModel();
+
+async function loadModel() {
+  if (!window.tf) return false; // TensorFlow.js 沒載到（例如沒網路）
+  try {
+    const metaRes = await fetch(CONFIG.modelUrl + "metadata.json", { cache: "no-cache" });
+    if (!metaRes.ok) return false; // 還沒放模型
+    const meta = await metaRes.json();
+    model = await tf.loadLayersModel(CONFIG.modelUrl + "model.json");
+    labels = meta.labels || [];
+    const um = meta.userMetadata || {};
+    if (um.useTTA && Array.isArray(um.ttaViews) && um.ttaViews.length) ttaViews = um.ttaViews;
+    for (const key of ["venomThreshold", "venomSure", "safeSure"]) {
+      if (typeof um[key] === "number") CONFIG[key] = um[key];
+    }
+    // 先跑一次空白圖，讓第一次拍照不會等太久
+    tf.tidy(() => model.predict(tf.zeros([1, IMAGE_SIZE, IMAGE_SIZE, 3])));
+    const unknown = labels.filter((name) => !(name in SPECIES));
+    if (unknown.length) console.warn("這些類別名稱不在 SPECIES 清單裡，為了安全會當作有毒：", unknown);
+    console.log("模型載入完成：", labels.length, "類，多看幾次：", ttaViews.length > 0, "，有毒門檻：", CONFIG.venomThreshold);
+    return true;
+  } catch (error) {
+    console.error("模型載入失敗：", error);
+    model = null;
+    return false;
+  }
+}
+
+// 把照片中間的正方形畫成 224×224（和訓練小工具一樣）；flip 左右翻轉、zoom < 1 放大中間
+function drawView(source, width, height, { flip = false, zoom = 1 } = {}) {
+  const canvas = document.createElement("canvas");
+  canvas.width = IMAGE_SIZE;
+  canvas.height = IMAGE_SIZE;
+  const ctx = canvas.getContext("2d");
+  const side = Math.min(width, height) * zoom;
+  if (flip) { ctx.translate(IMAGE_SIZE, 0); ctx.scale(-1, 1); }
+  ctx.drawImage(source, (width - side) / 2, (height - side) / 2, side, side, 0, 0, IMAGE_SIZE, IMAGE_SIZE);
+  return canvas;
+}
+
+// 回傳每個類別的機率（多看幾次時是平均）
+async function predict(image) {
+  const views = ttaViews.length ? ttaViews : [{ flip: false, zoom: 1 }];
+  const canvases = views.map((v) => drawView(image, image.width, image.height, v));
+  const probs = tf.tidy(() => {
+    const x = tf.stack(canvases.map((c) => tf.browser.fromPixels(c))).toFloat().div(127.5).sub(1);
+    return model.predict(x).mean(0);
+  });
+  const data = Array.from(await probs.data());
+  probs.dispose();
+  return data;
+}
+
+// 有毒判斷：看「所有有毒蛇的機率加起來」有多少，不只看第一名
+// 訓練小工具成績單的模擬（trainer.js 的 decide）用的是同一套規則
+function judge(probs) {
+  let pV = 0, pN = 0, pX = 0;
+  let topV = null, topN = null, top = null;
+  probs.forEach((p, i) => {
+    const name = labels[i];
+    const venomous = SPECIES[name] ? SPECIES[name].venomous : true; // 不認得的名字當作有毒，比較安全
+    const item = { name, p };
+    if (!top || p > top.p) top = item;
+    if (venomous === true) { pV += p; if (!topV || p > topV.p) topV = item; }
+    else if (venomous === false) { pN += p; if (!topN || p > topN.p) topN = item; }
+    else pX += p;
+  });
+
+  let kind;
+  if (pV >= Math.max(CONFIG.venomSure, CONFIG.venomThreshold)) kind = "venom";
+  else if (pV >= CONFIG.venomThreshold) kind = "maybe";
+  else if (pX >= pN) kind = "not-snake";
+  else if (pN >= CONFIG.safeSure) kind = "safe";
+  else kind = "unsure";
+
+  return { kind, pV, pN, pX, top, topVenomous: topV, topSafe: topN, demo: false };
+}
+
 async function classify(image) {
-  return { name: "龜殼花", confidence: 0.92, demo: true };
+  const ok = await modelReady;
+  if (!ok) {
+    // 還沒有模型：顯示示範結果
+    return { kind: "venom", pV: 0.92, top: { name: "龜殼花", p: 0.92 }, topVenomous: { name: "龜殼花", p: 0.92 }, demo: true };
+  }
+  return judge(await predict(image));
 }
 
 // =====================================================
@@ -172,41 +283,47 @@ async function classify(image) {
 // 規則：不確定的時候，一律提醒「可能有毒」
 // =====================================================
 
-function showResult({ name, confidence, demo }) {
-  const info = SPECIES[name];
+function showResult(r) {
+  const { kind, pV, top, topVenomous, topSafe, demo } = r;
   resultCard.classList.remove("is-venomous", "is-safe", "is-unsure");
   resultConfidence.textContent = "";
+  const percent = (v) => Math.round(v * 100) + "%";
 
-  if (name === "不是蛇") {
+  if (kind === "venom") {
+    resultCard.classList.add("is-venomous");
+    resultBadge.textContent = "有毒";
+    resultName.textContent = topVenomous.name;
+    resultMessage.textContent = "有毒，請立即遠離！";
+    resultConfidence.textContent = "有毒機率 " + percent(pV);
+  } else if (kind === "maybe") {
+    resultCard.classList.add("is-unsure");
+    resultBadge.textContent = "可能有毒";
+    resultName.textContent = top.name === topVenomous.name ? "可能是" + top.name : "像" + top.name + "，也可能是" + topVenomous.name;
+    resultMessage.textContent = "可能有毒，請保持距離！";
+    resultConfidence.textContent = "有毒機率 " + percent(pV);
+  } else if (kind === "not-snake") {
     resultCard.classList.add("is-unsure");
     resultBadge.textContent = "沒有偵測到蛇";
     resultName.textContent = "請再拍一次";
     resultMessage.textContent = "把蛇放在框框中間，光線充足時效果最好。";
-  } else if (!info || confidence < CONFIG.confidenceThreshold) {
-    resultCard.classList.add("is-unsure");
-    resultBadge.textContent = "無法確定";
-    resultName.textContent = info ? "可能是" + name : "無法辨識";
-    resultMessage.textContent = "可能有毒，請保持距離！";
-  } else if (info.venomous) {
-    resultCard.classList.add("is-venomous");
-    resultBadge.textContent = "有毒";
-    resultName.textContent = name;
-    resultMessage.textContent = "有毒，請立即遠離！";
-  } else {
+  } else if (kind === "safe") {
     resultCard.classList.add("is-safe");
     resultBadge.textContent = "無毒";
-    resultName.textContent = name;
+    resultName.textContent = topSafe.name;
     resultMessage.textContent = "無毒，但仍請不要觸碰。";
-  }
-
-  if (name !== "不是蛇") {
-    resultConfidence.textContent = "信心度 " + Math.round(confidence * 100) + "%";
+    resultConfidence.textContent = "有毒機率 " + percent(pV);
+  } else {
+    resultCard.classList.add("is-unsure");
+    resultBadge.textContent = "無法確定";
+    resultName.textContent = top && SPECIES[top.name] && SPECIES[top.name].venomous !== null ? "可能是" + top.name : "無法辨識";
+    resultMessage.textContent = "可能有毒，請保持距離！";
+    resultConfidence.textContent = "有毒機率 " + percent(pV);
   }
 
   resultDemo.hidden = !demo;
   resultNote.hidden = !demo;
   resultNote.textContent = demo
-    ? "這是示範結果，用來預覽介面。辨識模型還沒接上，所以不管拍什麼都會顯示這張卡片。"
+    ? "這是示範結果，用來預覽介面。model 資料夾還沒有放模型，所以不管拍什麼都會顯示這張卡片。"
     : "";
 
   // 打開對話框
@@ -246,6 +363,7 @@ function hideError() {
 // =====================================================
 
 captureButton.addEventListener("click", capture);
+photoInput.addEventListener("change", pickPhoto);
 closeButton.addEventListener("click", closeResult);
 retryButton.addEventListener("click", startCamera);
 
