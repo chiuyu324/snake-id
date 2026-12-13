@@ -1,0 +1,32 @@
+{
+  "tfjsVersion": "4.22.0",
+  "tmVersion": "2.4.10",
+  "packageVersion": "0.8.5",
+  "packageName": "@teachablemachine/image",
+  "timeStamp": "2026-12-13T14:00:10.195Z",
+  "userMetadata": {
+    "trainedWith": "snake-id/train",
+    "mobilenetAlpha": "1.00",
+    "validationAccuracy": 0.6645,
+    "trainPhotos": 9083,
+    "validationPhotos": 2271,
+    "preprocess": "center crop, 224x224, pixel / 127.5 - 1"
+  },
+  "modelName": "snake-id",
+  "labels": [
+    "龜殼花",
+    "赤尾青竹絲",
+    "百步蛇",
+    "鎖鏈蛇",
+    "雨傘節",
+    "眼鏡蛇",
+    "大頭蛇",
+    "青蛇",
+    "白梅花蛇",
+    "南蛇",
+    "臭青公",
+    "紅斑蛇",
+    "不是蛇"
+  ],
+  "imageSize": 224
+}
