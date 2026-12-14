@@ -55,12 +55,18 @@
     <section id="result" class="result" role="dialog" aria-modal="true" aria-labelledby="result-name">
       <img id="result-photo" class="result-photo" alt="拍到的照片" hidden>
       <div class="result-top">
-        <span id="result-badge" class="badge"></span>
+        <h2 id="result-name" class="result-name"></h2>
         <span id="result-demo" class="demo-tag" hidden>示範</span>
       </div>
-      <h2 id="result-name" class="result-name"></h2>
       <p id="result-message" class="result-message"></p>
+      <p id="result-hint" class="result-hint" hidden></p>
       <p id="result-confidence" class="result-confidence"></p>
+      <!-- 各品種的可能性：前 5 名，其餘收在「顯示全部」 -->
+      <ol id="result-species" class="species-list"></ol>
+      <details id="result-more" class="species-more" hidden>
+        <summary id="result-more-summary"></summary>
+        <ol id="result-species-rest" class="species-list"></ol>
+      </details>
       <p id="result-note" class="result-note" hidden></p>
       <button id="close-button" class="button result-close" type="button">關閉</button>
     </section>

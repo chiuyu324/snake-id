@@ -1022,7 +1022,7 @@ function makeReport(labels, trueLabels, probData, valInfo, best, meta) {
 // 有毒判斷：網頁真正在意的是「有沒有毒」，不是蛇名
 // 網頁（app.js 的 judge）用的規則，這裡要和網頁一模一樣：
 //   有毒蛇機率加總 ≥ 門檻          → 至少說「可能有毒」（≥ 60% 而且 ≥ 門檻就直接說「有毒」）
-//   不然，「不是蛇」比無毒蛇還像    → 「沒有偵測到蛇，請再拍」
+//   不然，「不是蛇」比無毒蛇還像    → 「可能有毒」，加一行「好像沒拍到蛇，可以再拍一次」
 //   不然，無毒蛇機率加總 ≥ 60%     → 「無毒」
 //   都不是                          → 「無法確定，可能有毒」
 const VENOM_SURE = 0.6;
@@ -1043,7 +1043,8 @@ function probSums(p, flag) {
   return { pV, pN, pX };
 }
 
-// 回傳網頁會說什麼：venom（有毒）、maybe（可能有毒）、retake（請再拍）、safe（無毒）、unsure（無法確定，可能有毒）
+// 回傳網頁會說什麼：venom（有毒）、safe（無毒），其餘網頁標題都是「可能有毒」：
+// maybe（有毒機率超過門檻）、retake（好像沒拍到蛇）、unsure（沒把握）
 function decide(p, flag, threshold) {
   const { pV, pN, pX } = probSums(p, flag);
   if (pV >= Math.max(VENOM_SURE, threshold)) return "venom";
@@ -1095,7 +1096,7 @@ function venomReport(labels, trueLabels, probData, valInfo, threshold = DEFAULT_
       r.safeTotal++;
       if (app === "safe") r.safeShown++;
       else if (app === "venom") r.safeWrongVenom++;
-      else if (app !== "retake") r.safeMaybe++;
+      else r.safeMaybe++;
     }
   });
   r.sumAcc = r.sumCorrect / Math.max(1, r.snakes);
@@ -1117,12 +1118,11 @@ function thresholdTable(labels, trueLabels, probData) {
       if (truth) {
         row.venomTotal++;
         if (app === "safe") row.danger++;
-        else if (app === "retake") row.venomRetake++;
         else row.venomWarn++;
       } else {
         row.safeTotal++;
         if (app === "safe") row.safeShown++;
-        else if (app !== "retake") row.safeAlarm++;
+        else row.safeAlarm++;
       }
     });
     return row;
@@ -1157,10 +1157,10 @@ function venomHtml(v) {
     <ul>
       <li>直接說「有毒」：${v.venomShown} 張</li>
       <li>說「可能有毒」或「無法確定，可能有毒」：${v.unsure} 張（安全，會提醒保持距離）</li>
-      <li>說「沒有偵測到蛇，請再拍」：${v.retake} 張</li>
+      <li>說「可能有毒，好像沒拍到蛇」：${v.retake} 張（也會提醒保持距離）</li>
       <li class="${v.dangerous.length ? "bad" : "good"}"><b>直接說「無毒」（最危險）：${v.dangerous.length} 張（${pct(v.dangerousRate)}）</b></li>
     </ul>
-    <p>${v.safeTotal} 張<b>無毒蛇</b>的照片：網頁直接說「無毒」${v.safeShown} 張，說成「有毒」${v.safeWrongVenom} 張，「可能有毒」${v.safeMaybe} 張，其餘是「請再拍」。</p>
+    <p>${v.safeTotal} 張<b>無毒蛇</b>的照片：網頁直接說「無毒」${v.safeShown} 張，說成「有毒」${v.safeWrongVenom} 張，「可能有毒」${v.safeMaybe} 張。</p>
     <table><thead><tr><th>有毒蛇</th><th>考試張數</th><th>第一名猜成無毒蛇</th><th>網頁直接說無毒</th></tr></thead><tbody>${rows}</tbody></table>
     ${v.dangerous.length ? `<h4>網頁會直接說「無毒」的有毒蛇照片</h4><div class="wrong-grid" id="danger-grid"></div>` : ""}`;
 }
@@ -1365,7 +1365,7 @@ function reportText(r) {
       "有毒判斷：",
       `  有毒 / 無毒判斷正確率（機率加總）：${pct(r.venom.sumAcc)}`,
       `  網頁門檻：有毒蛇機率加總 ≥ ${pct0(r.venom.threshold)} 就說可能有毒`,
-      `  有毒蛇照片 ${r.venom.venomTotal} 張：直接說有毒 ${r.venom.venomShown}，可能有毒 ${r.venom.unsure}，請再拍 ${r.venom.retake}，直接說無毒（最危險）${r.venom.dangerous.length}（${pct(r.venom.dangerousRate)}）`,
+      `  有毒蛇照片 ${r.venom.venomTotal} 張：直接說有毒 ${r.venom.venomShown}，可能有毒 ${r.venom.unsure}，可能有毒（好像沒拍到蛇）${r.venom.retake}，直接說無毒（最危險）${r.venom.dangerous.length}（${pct(r.venom.dangerousRate)}）`,
       `  無毒蛇照片 ${r.venom.safeTotal} 張：直接說無毒 ${r.venom.safeShown}，說成有毒 ${r.venom.safeWrongVenom}，可能有毒 ${r.venom.safeMaybe}`,
       ...Object.entries(r.venom.perSpecies).map(([name, s]) => `  ${name}：第一名猜成無毒蛇 ${s.asSafeSpecies} 次，網頁直接說無毒 ${s.shownSafe} 次`),
     ] : []),
