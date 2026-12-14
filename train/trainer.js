@@ -1156,7 +1156,7 @@ function venomHtml(v) {
     <p>照網頁的規則（有毒蛇機率加總 ≥ <b>${pct0(v.threshold)}</b> 就說「可能有毒」），${v.venomTotal} 張<b>有毒蛇</b>的照片：</p>
     <ul>
       <li>直接說「有毒」：${v.venomShown} 張</li>
-      <li>說「可能有毒」或「無法確定，可能有毒」：${v.unsure} 張（安全，會提醒保持距離）</li>
+      <li>說「可能有毒」：${v.unsure} 張（安全，會提醒保持距離）</li>
       <li>說「可能有毒，好像沒拍到蛇」：${v.retake} 張（也會提醒保持距離）</li>
       <li class="${v.dangerous.length ? "bad" : "good"}"><b>直接說「無毒」（最危險）：${v.dangerous.length} 張（${pct(v.dangerousRate)}）</b></li>
     </ul>
