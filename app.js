@@ -49,11 +49,15 @@ const photoInput = document.getElementById("photo-input");
 const resultOverlay = document.getElementById("result-overlay");
 const resultCard = document.getElementById("result");
 const resultPhoto = document.getElementById("result-photo");
-const resultBadge = document.getElementById("result-badge");
 const resultDemo = document.getElementById("result-demo");
 const resultName = document.getElementById("result-name");
 const resultMessage = document.getElementById("result-message");
 const resultConfidence = document.getElementById("result-confidence");
+const resultHint = document.getElementById("result-hint");
+const resultSpecies = document.getElementById("result-species");
+const resultMore = document.getElementById("result-more");
+const resultMoreSummary = document.getElementById("result-more-summary");
+const resultSpeciesRest = document.getElementById("result-species-rest");
 const resultNote = document.getElementById("result-note");
 
 let stream = null;
@@ -262,32 +266,38 @@ async function predict(image) {
 // 訓練小工具成績單的模擬（trainer.js 的 decide）用的是同一套規則
 function judge(probs) {
   let pV = 0, pN = 0, pX = 0;
-  let topV = null, topN = null, top = null;
+  const species = []; // 蛇的品種（不含「不是蛇」），之後照機率排序
   probs.forEach((p, i) => {
     const name = labels[i];
     const venomous = SPECIES[name] ? SPECIES[name].venomous : true; // 不認得的名字當作有毒，比較安全
-    const item = { name, p };
-    if (!top || p > top.p) top = item;
-    if (venomous === true) { pV += p; if (!topV || p > topV.p) topV = item; }
-    else if (venomous === false) { pN += p; if (!topN || p > topN.p) topN = item; }
-    else pX += p;
+    if (venomous === true) pV += p;
+    else if (venomous === false) pN += p;
+    else { pX += p; return; }
+    species.push({ name, p, venomous });
   });
+  species.sort((a, b) => b.p - a.p);
 
-  let kind;
-  if (pV >= Math.max(CONFIG.venomSure, CONFIG.venomThreshold)) kind = "venom";
-  else if (pV >= CONFIG.venomThreshold) kind = "maybe";
-  else if (pX >= pN) kind = "not-snake";
-  else if (pN >= CONFIG.safeSure) kind = "safe";
-  else kind = "unsure";
+  // 卡片標題只有三種：有毒、可能有毒、無毒。不確定的時候一律是「可能有毒」
+  let level = "maybe";
+  let noSnake = false;
+  if (pV >= Math.max(CONFIG.venomSure, CONFIG.venomThreshold)) level = "venom";
+  else if (pV >= CONFIG.venomThreshold) level = "maybe";
+  else if (pX >= pN) noSnake = true;          // 好像沒拍到蛇：仍說「可能有毒」
+  else if (pN >= CONFIG.safeSure) level = "safe";
 
-  return { kind, pV, pN, pX, top, topVenomous: topV, topSafe: topN, demo: false };
+  return { level, noSnake, pV, species, demo: false };
 }
 
 async function classify(image) {
   const ok = await modelReady;
   if (!ok) {
     // 還沒有模型：顯示示範結果
-    return { kind: "venom", pV: 0.92, top: { name: "龜殼花", p: 0.92 }, topVenomous: { name: "龜殼花", p: 0.92 }, demo: true };
+    const demo = [["龜殼花", 0.62], ["百步蛇", 0.18], ["臭青公", 0.08], ["赤尾青竹絲", 0.05], ["南蛇", 0.03],
+      ["雨傘節", 0.01], ["青蛇", 0.01], ["大頭蛇", 0.01], ["鎖鏈蛇", 0.005], ["眼鏡蛇", 0.005]];
+    return {
+      level: "venom", noSnake: false, pV: 0.86, demo: true,
+      species: demo.map(([name, p]) => ({ name, p, venomous: SPECIES[name].venomous })),
+    };
   }
   return judge(await predict(image));
 }
@@ -297,42 +307,60 @@ async function classify(image) {
 // 規則：不確定的時候，一律提醒「可能有毒」
 // =====================================================
 
-function showResult(r) {
-  const { kind, pV, top, topVenomous, topSafe, demo } = r;
-  resultCard.classList.remove("is-venomous", "is-safe", "is-unsure");
-  resultConfidence.textContent = "";
-  const percent = (v) => Math.round(v * 100) + "%";
+const LEVELS = {
+  venom: { title: "有毒", message: "有毒，請立即遠離！", cardClass: "is-venomous" },
+  maybe: { title: "可能有毒", message: "可能有毒，請保持距離！", cardClass: "is-unsure" },
+  safe: { title: "無毒", message: "無毒，但仍請不要觸碰。", cardClass: "is-safe" },
+};
+const TOP_COUNT = 5; // 直接列出前幾名，其餘收在「顯示全部」
 
-  if (kind === "venom") {
-    resultCard.classList.add("is-venomous");
-    resultBadge.textContent = "有毒";
-    resultName.textContent = topVenomous.name;
-    resultMessage.textContent = "有毒，請立即遠離！";
-    resultConfidence.textContent = "有毒機率 " + percent(pV);
-  } else if (kind === "maybe") {
-    resultCard.classList.add("is-unsure");
-    resultBadge.textContent = "可能有毒";
-    resultName.textContent = top.name === topVenomous.name ? "可能是" + top.name : "像" + top.name + "，也可能是" + topVenomous.name;
-    resultMessage.textContent = "可能有毒，請保持距離！";
-    resultConfidence.textContent = "有毒機率 " + percent(pV);
-  } else if (kind === "not-snake") {
-    resultCard.classList.add("is-unsure");
-    resultBadge.textContent = "沒有偵測到蛇";
-    resultName.textContent = "請再拍一次";
-    resultMessage.textContent = "把蛇放在框框中間，光線充足時效果最好。";
-  } else if (kind === "safe") {
-    resultCard.classList.add("is-safe");
-    resultBadge.textContent = "無毒";
-    resultName.textContent = topSafe.name;
-    resultMessage.textContent = "無毒，但仍請不要觸碰。";
-    resultConfidence.textContent = "有毒機率 " + percent(pV);
-  } else {
-    resultCard.classList.add("is-unsure");
-    resultBadge.textContent = "無法確定";
-    resultName.textContent = top && SPECIES[top.name] && SPECIES[top.name].venomous !== null ? "可能是" + top.name : "無法辨識";
-    resultMessage.textContent = "可能有毒，請保持距離！";
-    resultConfidence.textContent = "有毒機率 " + percent(pV);
-  }
+function percent(v) {
+  const n = Math.round(v * 100);
+  return n < 1 && v > 0 ? "<1%" : n + "%";
+}
+
+// 一列品種：蛇名、有毒／無毒標籤、長條、百分比
+function speciesRow({ name, p, venomous }) {
+  const li = document.createElement("li");
+  li.className = "species-row";
+  const nameEl = document.createElement("span");
+  nameEl.className = "species-name";
+  nameEl.textContent = name;
+  const tag = document.createElement("span");
+  tag.className = "species-tag " + (venomous ? "tag-venom" : "tag-safe");
+  tag.textContent = venomous ? "有毒" : "無毒";
+  const bar = document.createElement("span");
+  bar.className = "species-bar";
+  const fill = document.createElement("i");
+  fill.className = venomous ? "tag-venom" : "tag-safe";
+  fill.style.width = Math.max(0, Math.min(100, p * 100)) + "%";
+  bar.appendChild(fill);
+  const pct = document.createElement("span");
+  pct.className = "species-pct";
+  pct.textContent = percent(p);
+  li.append(nameEl, tag, bar, pct);
+  return li;
+}
+
+function showResult(r) {
+  const { level, noSnake, pV, species, demo } = r;
+  const info = LEVELS[level];
+  resultCard.classList.remove("is-venomous", "is-safe", "is-unsure");
+  resultCard.classList.add(info.cardClass);
+  resultName.textContent = info.title;
+  resultMessage.textContent = info.message;
+  resultHint.hidden = !noSnake;
+  resultHint.textContent = noSnake ? "好像沒拍到蛇，可以把蛇放在框框中間再拍一次。" : "";
+  resultConfidence.textContent = "有毒機率加總 " + percent(pV);
+
+  // 各品種的可能性
+  resultSpecies.replaceChildren(...species.slice(0, TOP_COUNT).map(speciesRow));
+  const rest = species.slice(TOP_COUNT);
+  resultSpeciesRest.replaceChildren(...rest.map(speciesRow));
+  resultMore.hidden = rest.length === 0;
+  resultMore.open = false;
+  const restSum = rest.reduce((s, x) => s + x.p, 0);
+  resultMoreSummary.textContent = `其他 ${rest.length} 種，共 ${percent(restSum)}（顯示全部）`;
 
   resultDemo.hidden = !demo;
   resultNote.hidden = !demo;
@@ -342,10 +370,11 @@ function showResult(r) {
 
   // 打開對話框
   resultOverlay.hidden = false;
+  resultCard.scrollTop = 0;
   closeButton.focus({ preventScroll: true });
 
   // 有毒時讓手機震動（只有安卓支援，iPhone 會自動略過）
-  if (resultCard.classList.contains("is-venomous") && navigator.vibrate) {
+  if (level === "venom" && navigator.vibrate) {
     navigator.vibrate([200, 100, 200]);
   }
 }
