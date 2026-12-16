@@ -21,8 +21,8 @@ const CONFIG = {
   // 模型結果是「可能有毒」時，把照片送到中繼站問 Gemini。
   // 填 Cloudflare Worker 的網址（例如 "https://snake-gemini.xxx.workers.dev"）；空字串 = 不使用
   geminiUrl: "https://snake-gemini.sarah032497.workers.dev/",
-  // 等 Gemini 最多幾毫秒，超過就只顯示模型的結果
-  geminiTimeout: 10000,
+  // 等 Gemini 最多幾毫秒，超過就只顯示模型的結果（中繼站太忙時會自動換備用模型，所以多等一點）
+  geminiTimeout: 15000,
   // Gemini 說無毒時，要有這麼大的把握（而且模型也偏向無毒），標題才會說「無毒」
   geminiSafeSure: 0.8,
 };
