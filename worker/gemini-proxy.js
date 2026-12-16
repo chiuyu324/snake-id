@@ -9,9 +9,9 @@
 // =====================================================
 
 // ----- 設定 -----
-// 使用的 Gemini 模型。「gemini-flash-latest」會自動用最新的 Flash 模型；
+// 使用的 Gemini 模型。預設用比較快、免費額度比較多的 Flash-Lite；
 // 如果哪天 Google 改名或不能用，可以到 Cloudflare 後台的變數「GEMINI_MODEL」改成別的名字。
-const DEFAULT_MODEL = "gemini-flash-latest";
+const DEFAULT_MODEL = "gemini-3.5-flash-lite";
 
 // 只接受這些網址的網頁呼叫（GitHub Pages、Live Server）
 const ALLOWED_ORIGINS = [
