@@ -2,6 +2,7 @@
 // 台灣蛇類辨識 — 主程式
 // v0.8：接上訓練小工具（或 Teachable Machine）匯出的模型。
 // model 資料夾沒有模型時，會顯示「示範」結果。
+// v1.0：模型不確定時，請 Gemini 幫忙看（要先部署 worker/ 裡的中繼站）。
 // =====================================================
 
 // ----- 設定 -----
@@ -15,6 +16,15 @@ const CONFIG = {
   venomSure: 0.6,
   // 無毒蛇機率加總要到這個值，才直接說「無毒」
   safeSure: 0.6,
+
+  // ----- Gemini 輔助判斷 -----
+  // 模型結果是「可能有毒」時，把照片送到中繼站問 Gemini。
+  // 填 Cloudflare Worker 的網址（例如 "https://snake-gemini.xxx.workers.dev"）；空字串 = 不使用
+  geminiUrl: "",
+  // 等 Gemini 最多幾毫秒，超過就只顯示模型的結果
+  geminiTimeout: 10000,
+  // Gemini 說無毒時，要有這麼大的把握（而且模型也偏向無毒），標題才會說「無毒」
+  geminiSafeSure: 0.8,
 };
 
 // 13 個類別，以及是否有毒（之後模型的類別名稱要跟這裡一致）
@@ -59,6 +69,10 @@ const resultMore = document.getElementById("result-more");
 const resultMoreSummary = document.getElementById("result-more-summary");
 const resultSpeciesRest = document.getElementById("result-species-rest");
 const resultNote = document.getElementById("result-note");
+const resultGemini = document.getElementById("result-gemini");
+const geminiSpecies = document.getElementById("gemini-species");
+const geminiTag = document.getElementById("gemini-tag");
+const geminiReason = document.getElementById("gemini-reason");
 
 let stream = null;
 
@@ -285,7 +299,7 @@ function judge(probs) {
   else if (pX >= pN) noSnake = true;          // 好像沒拍到蛇：仍說「可能有毒」
   else if (pN >= CONFIG.safeSure) level = "safe";
 
-  return { level, noSnake, pV, species, demo: false };
+  return { level, noSnake, pV, pN, species, demo: false };
 }
 
 async function classify(image) {
@@ -299,7 +313,98 @@ async function classify(image) {
       species: demo.map(([name, p]) => ({ name, p, venomous: SPECIES[name].venomous })),
     };
   }
-  return judge(await predict(image));
+  const result = judge(await predict(image));
+  if (result.level === "maybe" && CONFIG.geminiUrl) {
+    setStatus("模型不太確定，請 Gemini 幫忙看…");
+    result.gemini = await askGemini(image);
+    mergeGemini(result);
+  }
+  return result;
+}
+
+// =====================================================
+// Gemini 輔助判斷
+// =====================================================
+
+// 把照片縮小成最長邊 768 像素的 JPEG，送到中繼站。失敗或太久就回傳 { error }
+async function askGemini(image) {
+  const maxSide = 768;
+  const scale = Math.min(1, maxSide / Math.max(image.width, image.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(image.width * scale);
+  canvas.height = Math.round(image.height * scale);
+  canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
+  const base64 = canvas.toDataURL("image/jpeg", 0.85).split(",")[1];
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), CONFIG.geminiTimeout);
+  try {
+    const res = await fetch(CONFIG.geminiUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ image: base64 }),
+      signal: controller.signal,
+    });
+    const data = await res.json();
+    if (!res.ok || data.error) {
+      console.warn("Gemini 中繼站錯誤：", data);
+      return { error: data.error || "HTTP " + res.status };
+    }
+    console.log("Gemini 判斷：", data);
+    return data;
+  } catch (error) {
+    console.warn("Gemini 沒有回應：", error);
+    return { error: error.name === "AbortError" ? "等太久" : error.message };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// 合併模型與 Gemini 的判斷（只在模型結果是「可能有毒」時才會用到）
+//   Gemini 說有毒 → 「有毒」
+//   Gemini 很有把握說無毒，而且模型也偏向無毒 → 「無毒」
+//   其他情況 → 維持「可能有毒」
+function mergeGemini(r) {
+  const g = r.gemini;
+  if (!g || g.error) return;
+  // 模型偏向無毒：有毒加總低於門檻、無毒比有毒多，而且不是「好像沒拍到蛇」
+  const modelLeansSafe = !r.noSnake && r.pV < CONFIG.venomThreshold && r.pN > r.pV;
+  if (g.is_snake) r.noSnake = false; // Gemini 有看到蛇，就不顯示「好像沒拍到蛇」
+  if (!g.is_snake) return;
+  if (g.venom === "venomous") {
+    r.level = "venom";
+    r.geminiChanged = true;
+    return;
+  }
+  if (g.venom === "non_venomous" && g.confidence >= CONFIG.geminiSafeSure && modelLeansSafe) {
+    r.level = "safe";
+    r.geminiChanged = true;
+  }
+}
+
+// 結果卡片上的「Gemini 輔助判斷」區塊
+function showGemini(g, changed) {
+  resultGemini.hidden = !g;
+  if (!g) return;
+  if (g.error) {
+    geminiSpecies.textContent = "Gemini 這次沒有回應";
+    geminiTag.hidden = true;
+    geminiReason.textContent = "只顯示模型的結果。（" + g.error + "）";
+    return;
+  }
+  const TAGS = {
+    venomous: ["有毒", "tag-venom"],
+    non_venomous: ["無毒", "tag-safe"],
+    unknown: ["不確定", "tag-warn"],
+  };
+  const [tagText, tagClass] = g.is_snake ? TAGS[g.venom] : ["不是蛇", "tag-warn"];
+  let name = g.is_snake ? (g.species || "看不出品種") : "沒看到蛇";
+  if (g.is_snake) name += "（把握 " + percent(g.confidence) + "）";
+  geminiSpecies.textContent = name;
+  geminiTag.hidden = false;
+  geminiTag.className = "species-tag " + tagClass;
+  geminiTag.textContent = tagText;
+  geminiReason.textContent = g.reason + (changed ? " 標題已參考 Gemini 的判斷。" : "");
 }
 
 // =====================================================
@@ -361,6 +466,8 @@ function showResult(r) {
   resultMore.open = false;
   const restSum = rest.reduce((s, x) => s + x.p, 0);
   resultMoreSummary.textContent = `其他 ${rest.length} 種，共 ${percent(restSum)}（顯示全部）`;
+
+  showGemini(r.gemini, r.geminiChanged);
 
   resultDemo.hidden = !demo;
   resultNote.hidden = !demo;

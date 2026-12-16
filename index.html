@@ -67,6 +67,12 @@
         <summary id="result-more-summary"></summary>
         <ol id="result-species-rest" class="species-list"></ol>
       </details>
+      <!-- 模型不確定時，Gemini 的判斷 -->
+      <section id="result-gemini" class="gemini-box" hidden>
+        <h3 class="gemini-title">Gemini 輔助判斷</h3>
+        <p class="gemini-line"><span id="gemini-species"></span> <span id="gemini-tag" class="species-tag"></span></p>
+        <p id="gemini-reason" class="gemini-reason"></p>
+      </section>
       <p id="result-note" class="result-note" hidden></p>
       <button id="close-button" class="button result-close" type="button">關閉</button>
     </section>
