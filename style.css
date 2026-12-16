@@ -359,6 +359,34 @@ main {
   font-size: 0.85rem;
 }
 
+/* ===== Gemini 輔助判斷 ===== */
+.gemini-box {
+  margin: 12px 0 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.5);
+}
+
+.gemini-title {
+  margin: 0 0 4px;
+  color: var(--ink-soft);
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+
+.gemini-line {
+  margin: 0;
+  font-weight: 600;
+}
+
+.gemini-reason {
+  margin: 4px 0 0;
+  font-size: 0.85rem;
+}
+
+.species-tag.tag-warn { background: var(--warn-bg); color: var(--warn); box-shadow: inset 0 0 0 1px var(--warn); }
+
 /* 三種結果的顏色：有毒／無毒／不確定 */
 /* 有毒：整個對話框變紅色 */
 .result.is-venomous { border-color: var(--danger); background: var(--danger); color: #FFF7F3; }
@@ -372,6 +400,8 @@ main {
 .result.is-venomous .result-message { color: #FFF7F3; }
 .result.is-venomous .result-confidence,
 .result.is-venomous .result-note { color: #F9DED3; border-color: rgba(255, 247, 243, 0.35); }
+.result.is-venomous .gemini-box { border-color: rgba(255, 247, 243, 0.35); background: rgba(255, 247, 243, 0.12); }
+.result.is-venomous .gemini-title { color: #F9DED3; }
 .result.is-venomous .result-close { background: #FFF7F3; color: var(--danger); }
 
 .result.is-safe .result-name { color: var(--safe); }
