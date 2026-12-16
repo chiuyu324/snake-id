@@ -13,6 +13,13 @@
 // 如果哪天 Google 改名或不能用，可以到 Cloudflare 後台的變數「GEMINI_MODEL」改成別的名字。
 const DEFAULT_MODEL = "gemini-3.5-flash-lite";
 
+// 上面的模型太忙（503）、額度用完（429）或不能用（404）時，依序改問這些備用模型
+const BACKUP_MODELS = ["gemini-3.1-flash-lite", "gemini-3.6-flash"];
+
+// 每個模型最多等幾毫秒；全部加起來最多等 TOTAL_BUDGET（網頁那邊等 15 秒）
+const PER_TRY_TIMEOUT = 6000;
+const TOTAL_BUDGET = 13000;
+
 // 只接受這些網址的網頁呼叫（GitHub Pages、Live Server）
 const ALLOWED_ORIGINS = [
   "https://chiuyu324.github.io",
@@ -81,33 +88,32 @@ export default {
     const image = typeof body.image === "string" ? body.image : "";
     if (!image || image.length > MAX_IMAGE_CHARS) return reply({ error: "照片太大或是空的" }, 400);
 
-    const model = env.GEMINI_MODEL || DEFAULT_MODEL;
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
-    let res;
-    try {
-      res = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "x-goog-api-key": env.GEMINI_API_KEY },
-        body: JSON.stringify({
-          contents: [{
-            parts: [
-              { inline_data: { mime_type: "image/jpeg", data: image } },
-              { text: PROMPT },
-            ],
-          }],
-          generationConfig: {
-            temperature: 0,
-            responseMimeType: "application/json",
-            responseSchema: RESPONSE_SCHEMA,
-          },
-        }),
-      });
-    } catch (error) {
-      return reply({ error: "連不到 Gemini：" + error.message }, 502);
+    const models = [...new Set([env.GEMINI_MODEL || DEFAULT_MODEL, DEFAULT_MODEL, ...BACKUP_MODELS])];
+    const startTime = Date.now();
+    const tried = [];
+    let res = null;
+    let model = "";
+    for (const m of models) {
+      const left = TOTAL_BUDGET - (Date.now() - startTime);
+      if (left < 1500) break; // 時間不夠了
+      model = m;
+      try {
+        res = await askGemini(m, image, env.GEMINI_API_KEY, Math.min(PER_TRY_TIMEOUT, left));
+      } catch (error) {
+        tried.push(m + "：" + (error.name === "TimeoutError" ? "太慢" : error.message));
+        res = null;
+        continue;
+      }
+      if (res.ok) break;
+      tried.push(m + "：" + res.status);
+      // 503 太忙、429 額度用完、404 模型不能用、500 Google 內部錯誤 → 換下一個模型；其他錯誤（例如金鑰錯）直接回報
+      if (![404, 429, 500, 503].includes(res.status)) break;
+      res = null;
     }
 
+    if (!res) return reply({ error: "Gemini 現在太忙，請稍後再試", detail: tried.join("；") }, 502);
     if (!res.ok) {
-      // 429 = 超過免費額度；400/403 = 金鑰或模型名稱有問題
+      // 400/403 = 金鑰或模型名稱有問題
       const detail = await res.text();
       return reply({ error: "Gemini 回應錯誤 " + res.status, detail: detail.slice(0, 500) }, 502);
     }
@@ -130,3 +136,26 @@ export default {
     }
   },
 };
+
+// 問一次 Gemini；超過 timeout 毫秒會丟出 TimeoutError
+function askGemini(model, image, key, timeout) {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+  return fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+    signal: AbortSignal.timeout(timeout),
+    body: JSON.stringify({
+      contents: [{
+        parts: [
+          { inline_data: { mime_type: "image/jpeg", data: image } },
+          { text: PROMPT },
+        ],
+      }],
+      generationConfig: {
+        temperature: 0,
+        responseMimeType: "application/json",
+        responseSchema: RESPONSE_SCHEMA,
+      },
+    }),
+  });
+}
